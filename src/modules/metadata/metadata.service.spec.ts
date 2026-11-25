@@ -215,7 +215,10 @@ describe("MetadataService", () => {
   // ─── merge ─────────────────────────────────────────────────────────
 
   describe("merge", () => {
-    it("should skip merge when no metadata sources exist", async () => {
+    it("should warn only when no metadata provider is enabled", async () => {
+      const warnSpy = vi.spyOn((service as any).logger, "warn");
+      const debugSpy = vi.spyOn((service as any).logger, "debug");
+
       const game = {
         id: 1,
         provider_metadata: [],
@@ -227,6 +230,43 @@ describe("MetadataService", () => {
       const result = await service.merge(1);
       expect(result).toBe(game);
       expect(mockGameMetadataService.save).not.toHaveBeenCalled();
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatchObject({
+        message: expect.stringContaining("No metadata providers are enabled"),
+        game: { id: 1 },
+      });
+      expect(debugSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining("No matching metadata found"),
+        }),
+      );
+    });
+
+    it("should not warn when a provider is enabled but found no match", async () => {
+      const warnSpy = vi.spyOn((service as any).logger, "warn");
+      const debugSpy = vi.spyOn((service as any).logger, "debug");
+
+      service.registerProvider(createMockProvider());
+      mockGamesService.findOneByGameIdOrFail.mockResolvedValue({
+        id: 1,
+        title: "Unmatched Game",
+        provider_metadata: [],
+        user_metadata: null,
+        metadata: null,
+      });
+
+      await service.merge(1);
+
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(debugSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(
+            "No matching metadata found for game",
+          ),
+          providers: ["test-provider"],
+        }),
+      );
     });
 
     it("should merge provider metadata when available", async () => {

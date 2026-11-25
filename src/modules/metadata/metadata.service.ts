@@ -274,7 +274,8 @@ export class MetadataService {
     } catch (error) {
       if (error instanceof NotFoundException) {
         this.logger.debug({
-          message: "No matching game found.",
+          message:
+            "No matching game found in provider. Skipping provider for this game.",
           game: logGamevaultGame(game),
           provider: logMetadataProvider(provider),
         });
@@ -325,7 +326,9 @@ export class MetadataService {
    * 4. User metadata (highest priority, user overrides everything)
    *
    * Safeguards:
-   * - Skips merge if no source metadata exists (no providers and no user metadata)
+   * - Skips merge if no source metadata exists (no provider metadata from a registered
+   *   provider and no user metadata). This is logged as a warning only when no metadata
+   *   provider is enabled, because an unmatched game is normal.
    * - For provider-only updates, skips if no provider is newer than current merged metadata
    * - Always merges when user_metadata exists (user explicitly requested changes)
    */
@@ -343,10 +346,22 @@ export class MetadataService {
         return this.gamesService.save(game);
       }
 
-      this.logger.warn({
-        message: "No metadata sources available. Skipping merge.",
-        game: logGamevaultGame(game),
-      });
+      // Only a warning if there is nothing that could ever provide metadata.
+      // A game without a match is normal and must not look like a misconfiguration.
+      if (!this.providers.length) {
+        this.logger.warn({
+          message:
+            "No metadata providers are enabled. Skipping merge. Enable a metadata provider to allow automatic metadata matching.",
+          game: logGamevaultGame(game),
+        });
+      } else {
+        this.logger.debug({
+          message:
+            "No matching metadata found for game from any enabled provider. Skipping merge.",
+          game: logGamevaultGame(game),
+          providers: this.providers.map((provider) => provider.slug),
+        });
+      }
       return game;
     }
 

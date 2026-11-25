@@ -9,12 +9,14 @@
 - An incomplete OAuth2 configuration now fails with the names of the missing environment variables (e.g. `AUTH_OAUTH2_CALLBACK_URL`) instead of a generic "configure all necessary options" message.
 - Fixed changing a user's role from the Web UI not working
 - [#425](https://github.com/Phalcode/gamevault-backend/issues/425) OAuth2/SSO logins can now return to a native app that opens the login in the system browser and waits on a local port, as RFC 8252 describes: `client_origin=http://127.0.0.1:<port>` and `http://[::1]:<port>` are accepted without an entry in `SERVER_CORS_ALLOWED_ORIGINS`. Such a login needs a PKCE `code_challenge` (`code_challenge_method=S256`) and returns a one-time code, which the app exchanges for its tokens at `POST /api/auth/oauth2/token`. CORS is not affected. You can turn it off with `AUTH_OAUTH2_LOOPBACK_RETURN_ENABLED=false`.
+- [#430](https://github.com/Phalcode/gamevault-backend/issues/430) Games without a metadata match no longer log "No metadata sources available" as a warning. That warning now only appears when no metadata provider is enabled at all; unmatched games are logged at debug level instead.
 
 ### Thanks
 
 - @larva
 - @utlilb
 - @MoSattler
+- @fpiesche
 
 ## 17.2.0
 
