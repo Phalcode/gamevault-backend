@@ -19,10 +19,24 @@ interface PendingCounter {
   count: number;
 }
 
-/** Swetrix sends a heartbeat every 28s while a session is open. */
-const HEARTBEAT_INTERVAL_MS = 28_000;
+/**
+ * How often the session is kept alive.
+ *
+ * The browser SDK beats every 28s because it measures how long a human reads a
+ * page. A server only needs its session to not expire, and Swetrix ends one
+ * after 30 minutes without a pageview, custom event or heartbeat. Five minutes
+ * keeps sessions whole and makes the reported uptime accurate to a few minutes,
+ * at a tenth of the requests.
+ */
+const HEARTBEAT_INTERVAL_MS = 5 * 60_000;
 /** How often aggregated request counters are sent. */
 const FLUSH_INTERVAL_MS = 60_000;
+/**
+ * Upper bound on distinct aggregated buckets. A key space that grows without
+ * limit (one bucket per route template, per game or per user) would otherwise
+ * turn a single flush into thousands of events.
+ */
+const MAX_COUNTER_KEYS = 200;
 /** Share of errors that is reported. Server errors can repeat endlessly. */
 const ERROR_SAMPLE_RATE = 0.2;
 /** Same error name and route: reported at most once in this window. */
@@ -40,8 +54,8 @@ const ERROR_DEDUPE_LIMIT = 200;
  * Shapes:
  * - {@link emit} sends a single event for a rare action (a registration, a
  *   download, a migration).
- * - {@link count} aggregates frequent actions (HTTP requests per route) and
- *   flushes one event per bucket with a `count` field.
+ * - {@link count} aggregates frequent actions (HTTP requests per status class)
+ *   and flushes one event per bucket with a `count` field.
  * - A pageview on `/` opens a session at startup and the heartbeat keeps it
  *   alive, exactly like the desktop client does, so server uptime shows up in
  *   the same dashboards.
@@ -192,6 +206,7 @@ export class AnalyticsService implements OnModuleInit, OnApplicationShutdown {
       existing.count += by;
       return;
     }
+    if (this.counters.size >= MAX_COUNTER_KEYS) return;
     this.counters.set(key, { event, meta, count: by });
   }
 

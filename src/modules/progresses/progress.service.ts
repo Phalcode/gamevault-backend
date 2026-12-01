@@ -269,7 +269,9 @@ export class ProgressService implements OnApplicationBootstrap {
     });
     const saved = await this.progressRepository.save(progress);
     if (updateProgressDto.state != null) {
-      this.analytics?.emit("progress_changed", {
+      // Aggregated, because progress updates are the most frequent action a
+      // client performs and one event per update would dominate the reports.
+      this.analytics?.count("progress_changed", {
         state: updateProgressDto.state,
         has_minutes: updateProgressDto.minutes_played != null,
       });

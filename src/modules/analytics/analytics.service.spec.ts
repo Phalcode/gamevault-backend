@@ -105,6 +105,25 @@ describe("AnalyticsService", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("caps the number of distinct buckets a single flush can send", async () => {
+    const service = createService();
+    for (let index = 0; index < 500; index++) {
+      service.count("api_error", { route: `/api/route-${index}` });
+    }
+    // A key that already exists keeps counting even when the cap is reached.
+    service.count("api_error", { route: "/api/route-0" });
+    await service.flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(200);
+    const bodies = fetchMock.mock.calls.map(([, init]: any) =>
+      JSON.parse(init.body),
+    );
+    const first = bodies.find(
+      (entry: any) => entry.meta.route === "/api/route-0",
+    );
+    expect(first.meta.count).toBe(2);
+  });
+
   it("swallows transport errors", async () => {
     fetchMock.mockImplementation(() => Promise.reject(new Error("offline")));
     const service = createService();

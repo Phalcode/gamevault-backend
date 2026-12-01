@@ -9,6 +9,13 @@ import {
 
 import { PaginatedEntity } from "./modules/database/models/paginated-entity.model.js";
 
+/**
+ * Base path every controller route is mounted under, see
+ * `app.setGlobalPrefix()` in `main.ts`. Nest reports matched routes with the
+ * prefix included, e.g. `/api/status` for `@Controller("status")` + `@Get()`.
+ */
+export const API_PREFIX = "api";
+
 export const ApiOkResponsePaginated = <DataDto extends Type<unknown>>(
   dataDto: DataDto,
 ) =>

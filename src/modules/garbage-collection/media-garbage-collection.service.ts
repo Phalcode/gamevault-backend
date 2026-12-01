@@ -88,10 +88,14 @@ export class MediaGarbageCollectionService implements OnApplicationBootstrap {
           `Deleted ${fsRemovedCount} unused media files from ${configuration.VOLUMES.MEDIA}.`,
         );
       }
-      this.analytics?.emit("media_gc_run", {
-        db_removed: countBucket(dbRemovedCount),
-        files_removed: countBucket(fsRemovedCount),
-      });
+      // A collection run that found nothing to remove is the common case, and
+      // reporting it every interval would drown the real signals in noise.
+      if (dbRemovedCount || fsRemovedCount) {
+        this.analytics?.emit("media_gc_run", {
+          db_removed: countBucket(dbRemovedCount),
+          files_removed: countBucket(fsRemovedCount),
+        });
+      }
     } catch (error) {
       this.logger.error({
         message: "Error garbage collecting unused media.",

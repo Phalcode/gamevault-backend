@@ -11,9 +11,12 @@ import { GamevaultUser } from "../users/gamevault-user.entity.js";
 import { AnalyticsService, countBucket } from "./analytics.service.js";
 
 /**
- * Installation-level reports: one at startup and a light snapshot every six
- * hours. Everything is bucketed so a single value cannot be traced back to a
- * library, a user or a game.
+ * Installation-level reports: one at startup and a light snapshot once a day.
+ * Everything is bucketed so a single value cannot be traced back to a library,
+ * a user or a game.
+ *
+ * Once a day is enough: the values are bucketed, so a library that gains a few
+ * games keeps landing in the same bucket and the extra snapshots were repeats.
  */
 @Injectable()
 export class AnalyticsSnapshotService implements OnApplicationBootstrap {
@@ -43,7 +46,7 @@ export class AnalyticsSnapshotService implements OnApplicationBootstrap {
     });
   }
 
-  @Cron("0 */6 * * *")
+  @Cron("0 3 * * *")
   async snapshot(): Promise<void> {
     if (!this.analytics.enabled) return;
 

@@ -22,6 +22,7 @@ import configuration, {
   getMaxBodySizeInBytes,
 } from "./configuration.js";
 import { resolveCorsOriginAllowlist } from "./cors-origins.js";
+import { API_PREFIX } from "./globals.js";
 import logger, { stream } from "./logging.js";
 import { LegacyRoutesMiddleware } from "./middleware/legacy-routes.middleware.js";
 import { AuthRateLimiter } from "./modules/auth/auth-rate-limit.middleware.js";
@@ -138,7 +139,7 @@ async function bootstrap(): Promise<void> {
   // AppModule, so it can receive the optional analytics service.
 
   // Basepath
-  app.setGlobalPrefix("api");
+  app.setGlobalPrefix(API_PREFIX);
 
   // Provide API Specification
   if (configuration.WEB_UI.ENABLED) {
