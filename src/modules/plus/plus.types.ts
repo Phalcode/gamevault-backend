@@ -23,6 +23,15 @@ export interface PlusState {
   links: PlusLinks;
 }
 
+/**
+ * Logout clears the local server link and, when the broker was reachable,
+ * carries the Keycloak end-session URL the browser must follow next.
+ */
+export interface PlusLogoutResponse {
+  state: PlusState;
+  logoutUrl: string | null;
+}
+
 /** What the broker returns after the code exchange and on every recheck. */
 export interface BrokerStateResponse {
   displayName: string;

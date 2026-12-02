@@ -44,6 +44,23 @@ describe("PlusBrokerClient", () => {
     expect(result.entitled).toBe(true);
   });
 
+  it("returns the broker end-session URL", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ logoutUrl: "https://auth.example/logout" }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    const { PlusBrokerClient } = await import("./plus-broker.client.js");
+    const client = new PlusBrokerClient();
+    await expect(client.logout("handle", "/gamevault-plus")).resolves.toBe(
+      "https://auth.example/logout",
+    );
+  });
+
   it("maps 401 to a session-expired error", async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ error: "session_expired" }), {

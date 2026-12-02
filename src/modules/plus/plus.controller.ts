@@ -7,7 +7,7 @@ import { ApiKeyGuard } from "../auth/guards/api-key.guard.js";
 import { AuthenticationGuard } from "../auth/guards/authentication.guard.js";
 import { AuthorizationGuard } from "../auth/guards/authorization.guard.js";
 import { PlusRateLimitError, PlusService } from "./plus.service.js";
-import type { PlusState } from "./plus.types.js";
+import type { PlusLogoutResponse, PlusState } from "./plus.types.js";
 
 /**
  * Same-origin GameVault+ BFF.
@@ -75,7 +75,7 @@ export class PlusController {
   async logout(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-  ): Promise<PlusState> {
+  ): Promise<PlusLogoutResponse> {
     return this.plusService.logout(req, res);
   }
 

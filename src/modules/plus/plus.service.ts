@@ -26,6 +26,7 @@ import type {
   BrokerExchangeResponse,
   BrokerStateResponse,
   PlusHandoffStatus,
+  PlusLogoutResponse,
   PlusSessionPayload,
   PlusState,
 } from "./plus.types.js";
@@ -227,15 +228,19 @@ export class PlusService {
     return this.sessionState(req, res, { force: true });
   }
 
-  async logout(req: Request, res: Response): Promise<PlusState> {
+  async logout(req: Request, res: Response): Promise<PlusLogoutResponse> {
     this.assertSameOrigin(req);
     const payload = this.readSession(req);
+    let logoutUrl: string | null = null;
     if (payload) {
-      await this.broker.logout(payload.brokerSession);
+      logoutUrl = await this.broker.logout(
+        payload.brokerSession,
+        "/gamevault-plus?plus=logged_out",
+      );
     }
     this.clearCookie(res, SESSION_COOKIE);
     this.clearCookie(res, TX_COOKIE);
-    return { ...SIGNED_OUT_STATE };
+    return { state: { ...SIGNED_OUT_STATE }, logoutUrl };
   }
 
   assertSameOrigin(req: Request): void {

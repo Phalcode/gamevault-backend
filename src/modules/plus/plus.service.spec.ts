@@ -359,22 +359,27 @@ describe("PlusService", () => {
     );
   });
 
-  it("logs out and clears both cookies", async () => {
+  it("logs out, clears both cookies and returns the end-session URL", async () => {
     const { service, broker, codec } = createService();
+    broker.logout.mockResolvedValue("https://auth.example/logout");
     const req = makeReq();
     req.cookies[SESSION_COOKIE] = codec.sealSession(payload());
     const res = makeRes();
 
     const result = await service.logout(req, res);
 
-    expect(broker.logout).toHaveBeenCalledWith("handle");
+    expect(broker.logout).toHaveBeenCalledWith(
+      "handle",
+      "/gamevault-plus?plus=logged_out",
+    );
     expect(res.clearCookie).toHaveBeenCalledWith(SESSION_COOKIE, {
       path: "/api/plus",
     });
     expect(res.clearCookie).toHaveBeenCalledWith(TX_COOKIE, {
       path: "/api/plus",
     });
-    expect(result.linked).toBe(false);
+    expect(result.state.linked).toBe(false);
+    expect(result.logoutUrl).toBe("https://auth.example/logout");
   });
 
   it("requires the same-origin CSRF header", () => {

@@ -61,22 +61,35 @@ export class PlusBrokerClient {
     return response;
   }
 
-  async logout(brokerSession: string): Promise<void> {
+  async logout(
+    brokerSession: string,
+    returnPath: string,
+  ): Promise<string | null> {
     try {
-      await fetch(`${BROKER_BASE_URL}/logout`, {
+      const response = await fetch(`${BROKER_BASE_URL}/logout`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify({ brokerSession }),
+        body: JSON.stringify({ brokerSession, returnPath }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
+      if (!response.ok) return null;
+
+      const data: unknown = await response.json();
+      if (!isRecord(data) || typeof data.logoutUrl !== "string") return null;
+      const logoutUrl = new URL(data.logoutUrl);
+      if (logoutUrl.protocol !== "https:" && logoutUrl.protocol !== "http:") {
+        return null;
+      }
+      return logoutUrl.toString();
     } catch (error) {
       this.logger.warn({
         message: "GameVault+ broker logout failed",
         error: error instanceof Error ? error.message : String(error),
       });
+      return null;
     }
   }
 
