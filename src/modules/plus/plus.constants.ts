@@ -15,12 +15,13 @@ const PRODUCTION_BROKER = "https://customer-backend.platform.phalco.de/auth";
 
 /**
  * The broker is a Phalcode-operated constant. A self-hosted GameVault server
- * does not configure it. The override exists only for local development and
- * internal tests; production builds ignore it.
+ * does not configure it. The optional override exists for local development and
+ * internal test deployments (for example, pointing a test server at the test
+ * broker); operators never need to set it.
  */
 function resolveBrokerBaseUrl(): string {
   const override = process.env.GAMEVAULT_PLUS_BROKER_URL;
-  if (process.env.NODE_ENV !== "production" && override) {
+  if (override) {
     try {
       const url = new URL(override);
       if (url.protocol === "http:" || url.protocol === "https:") {
