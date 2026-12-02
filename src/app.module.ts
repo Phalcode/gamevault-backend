@@ -19,6 +19,7 @@ import { GarbageCollectionModule } from "./modules/garbage-collection/garbage-co
 import { MediaModule } from "./modules/media/media.module.js";
 import { MetadataModule } from "./modules/metadata/metadata.module.js";
 import { OtpModule } from "./modules/otp/otp.module.js";
+import { PlusModule } from "./modules/plus/plus.module.js";
 import { ProgressModule } from "./modules/progresses/progress.module.js";
 import { SavefileModule } from "./modules/savefiles/savefile.module.js";
 import { ServerModule } from "./modules/server/server.module.js";
@@ -44,6 +45,7 @@ import { WebUIModule } from "./modules/web-ui/web-ui.module.js";
     SavefileModule,
     MetadataModule,
     AdminModule,
+    PlusModule,
     ScheduleModule.forRoot(),
     EventEmitterModule.forRoot(),
     GarbageCollectionModule,

@@ -4,6 +4,9 @@
 
 ### Changes
 
+- The GameVault+ web tab now signs in through the central Phalcode login broker. The server serves the same-origin `/api/plus` routes itself, so GameVault+ needs no separate service, `.env` or server configuration. A valid subscription is cached in an encrypted HttpOnly cookie and keeps working while the server is offline or after a restart. The cookie key is stored in the database under the setting `GAMEVAULT_PLUS_COOKIE_KEY`.
+- The single-purpose `gamevault_server` table is replaced by the general `gamevault_server_setting` key/value table. The existing server UUID is migrated automatically to the `SERVER_UUID` setting before the old table is dropped. `SERVER_UUID` can also seed the UUID on a fresh installation; the database value wins afterwards.
+- Explicitly configured settings from environment variables, Docker secrets or YAML are now persisted to `gamevault_server_setting` at startup, using environment-variable style keys. Environment values win, so changing an override updates the stored value on the next start. Defaults and credential-like values are not stored; arrays are stored as JSON. This is groundwork for runtime configuration.
 - Changing a password now revokes all refresh sessions of that user, so a refresh token issued before the change stops working. This covers `PUT /api/users/me` and an admin changing another user's password with `PUT /api/users/:user_id`. Your own session ends as well, so log in again with the new password.
 - [#421](https://github.com/Phalcode/gamevault-backend/issues/421) Filtering games by unplayed state now applies to every page, so loading more results no longer starts showing games marked as played.
 - An incomplete OAuth2 configuration now fails with the names of the missing environment variables (e.g. `AUTH_OAUTH2_CALLBACK_URL`) instead of a generic "configure all necessary options" message.

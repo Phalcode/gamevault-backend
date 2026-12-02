@@ -10,6 +10,54 @@ GameVault is an innovative gaming platform providing a self-hosted, source-avail
 **Learn More & Get Started**  
 [You can learn more about the project and find useful guides and information on the official Website.](https://gamevau.lt)
   
+## GameVault+ web sign-in
+
+The web UI's GameVault+ tab signs in through the central Phalcode login broker in the Customer Backend. The GameVault server exposes the same-origin `/api/plus/*` routes itself:
+
+- no separate service, `.env` or server configuration,
+- no Keycloak client or secret on the GameVault server,
+- a valid subscription is cached in an encrypted HttpOnly cookie,
+- the cached licence keeps working while the server cannot reach Phalcode and after a restart.
+
+The cookie key is generated once and stored in the database table
+`gamevault_server_setting` under the env-style setting key
+`GAMEVAULT_PLUS_COOKIE_KEY`. The database is already required by every
+GameVault server, so no extra config volume is needed.
+
+The same table now holds the server UUID under the setting key `SERVER_UUID`.
+The old single-purpose `gamevault_server` table is migrated automatically and
+then dropped. When `SERVER_UUID` is set as an environment variable, it is
+authoritative and refreshes the stored value on startup; otherwise the stored
+UUID is reused. New settings should use the same uppercase snake_case syntax as
+environment variables.
+
+If the database is unavailable during startup, the server falls back to
+`AUTH_SEED`; a restart then only means signing in again.
+
+## Persisted settings
+
+On startup the server writes the settings that were explicitly provided through
+environment variables, Docker secret files (`<NAME>_FILE`) or the YAML
+configuration into `gamevault_server_setting`. Keys use environment-variable
+syntax (`UPPER_SNAKE_CASE`).
+
+- Environment variables win over YAML. The stored value is the effective value
+  at startup, so changing an environment override updates the row on the next
+  start.
+- Defaults are not written. The table is intended as the future runtime
+  configuration store; writing defaults on every start would overwrite runtime
+  edits.
+- Credential-like settings (`*_PASSWORD`, `*_SECRET`, `*_PRIVATE_KEY`,
+  `*_SEED`, `*_API_KEY`) are not persisted. `METADATA_IGDB_CLIENT_ID` is treated
+  as a credential as well.
+- `SERVER_UUID` and `GAMEVAULT_PLUS_COOKIE_KEY` are managed by their own
+  services and are not overwritten by the configuration snapshot.
+- Arrays are stored as JSON; regular expressions are stored as their source.
+- Settings that are no longer explicitly configured are not deleted; the row
+  may be a future runtime value.
+- The database values are persisted but not read back into the runtime
+  configuration yet. This is groundwork for runtime configuration.
+
 ## Support 🤝
 
 We're working hard in our free time to provide you, your friends, and families with the best self-hosted gaming experience.  

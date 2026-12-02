@@ -125,7 +125,11 @@ async function bootstrap(): Promise<void> {
     morgan(configuration.SERVER.REQUEST_LOG_FORMAT, {
       stream,
       skip: (req) =>
-        !req.url || req.url.includes("/status") || req.url.includes("/health"),
+        !req.url ||
+        req.url.includes("/status") ||
+        req.url.includes("/health") ||
+        // The GameVault+ handoff carries a one-time code in the query string.
+        req.url.startsWith("/api/plus"),
     }),
   );
 

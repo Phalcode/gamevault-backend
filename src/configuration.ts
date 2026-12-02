@@ -137,6 +137,23 @@ function resolveEnv(name: string): string | undefined {
   return resolveYamlEnvFallback(name);
 }
 
+/**
+ * Whether a setting was explicitly provided through env, a Docker secret file
+ * or the YAML configuration, rather than only receiving its default value.
+ */
+export function isExplicitlyConfigured(name: string): boolean {
+  if (process.env[`${name}_FILE`] !== undefined) return true;
+  if (process.env[name] !== undefined) return true;
+
+  const yamlConfiguration = getYamlConfiguration();
+  if (!yamlConfiguration) return false;
+
+  if (getYamlValueByPath(yamlConfiguration, [name]) !== undefined) {
+    return true;
+  }
+  return getYamlValueByPath(yamlConfiguration, name.split("_")) !== undefined;
+}
+
 function parseBooleanEnvVariable(
   environmentVariable: string | undefined,
   defaultCase: boolean = false,
@@ -242,6 +259,9 @@ export function getMaxBodySizeInBytes() {
 const configuration = {
   SERVER: {
     PORT: parseNumber(resolveEnv("SERVER_PORT"), 8080),
+    // Optional seed for the persistent server UUID on first start. Once the
+    // UUID exists in the settings table, the database value is authoritative.
+    UUID: resolveEnv("SERVER_UUID") || undefined,
     VERSION: process.env.npm_package_version || packageJson.version,
     DEMO_MODE_ENABLED: parseBooleanEnvVariable(
       resolveEnv("SERVER_DEMO_MODE_ENABLED"),
