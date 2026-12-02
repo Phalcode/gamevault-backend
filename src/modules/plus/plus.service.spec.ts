@@ -65,6 +65,7 @@ function tx(overrides: Partial<PlusTxPayload> = {}): PlusTxPayload {
     state: "state",
     verifier: "verifier",
     origin: "https://game.example",
+    popup: false,
     createdAt: Date.now(),
     ...overrides,
   };
@@ -157,6 +158,21 @@ describe("PlusService", () => {
     expect(res.redirect).not.toHaveBeenCalled();
   });
 
+  it("records whether the flow was started in a popup", async () => {
+    const { service, codec } = createService();
+    const req = makeReq({ query: { popup: "1" } });
+    const res = makeRes();
+
+    await service.start(req, res);
+
+    const txCookie = res.cookie.mock.calls.find(
+      (call) => call[0] === TX_COOKIE,
+    )?.[1] as string | undefined;
+    expect(codec.openTx(txCookie)).toEqual(
+      expect.objectContaining({ popup: true }),
+    );
+  });
+
   it("exchanges a handoff code and caches the licence", async () => {
     const { service, broker, codec } = createService();
     broker.exchange.mockResolvedValue({ ...state(), brokerSession: "handle" });
@@ -176,6 +192,21 @@ describe("PlusService", () => {
     expect(res.clearCookie).toHaveBeenCalledWith(TX_COOKIE, {
       path: "/api/plus",
     });
+  });
+
+  it("returns a popup handoff page that closes itself", async () => {
+    const { service, broker, codec } = createService();
+    broker.exchange.mockResolvedValue({ ...state(), brokerSession: "handle" });
+    const req = makeReq({ query: { code: "code", state: "state" } });
+    req.cookies[TX_COOKIE] = codec.sealTx(tx({ popup: true }));
+    const res = makeRes();
+
+    const result = await service.handoff(req, res);
+
+    expect(result.status).toBe(200);
+    expect(result.html).toContain("BroadcastChannel");
+    expect(result.html).toContain("window.close");
+    expect(result.html).not.toContain("window.location.replace");
   });
 
   it("keeps a valid cached licence when a new login cannot reach Stripe", async () => {

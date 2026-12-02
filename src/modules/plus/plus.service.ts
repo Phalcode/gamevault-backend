@@ -79,6 +79,7 @@ export class PlusService {
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const popup = firstQuery(req, "popup") === "1";
 
     res.cookie(
       TX_COOKIE,
@@ -87,6 +88,7 @@ export class PlusService {
         state,
         verifier,
         origin,
+        popup,
         createdAt: Date.now(),
       }),
       {
@@ -109,6 +111,7 @@ export class PlusService {
   async handoff(req: Request, res: Response): Promise<PlusHandoffResult> {
     const tx = this.codec.openTx(this.cookie(req, TX_COOKIE));
     const origin = tx?.origin ?? this.resolveOrigin(req) ?? "";
+    const popup = tx?.popup ?? false;
     const oidcError = firstQuery(req, "error");
     const state = firstQuery(req, "state");
 
@@ -119,6 +122,7 @@ export class PlusService {
         oidcError === "cancelled" ? "cancelled" : "error",
         origin,
         200,
+        popup,
       );
     }
     if (
@@ -126,11 +130,11 @@ export class PlusService {
       Date.now() - tx.createdAt > TX_TTL_MS ||
       !timingSafeEqualText(state, tx.state)
     ) {
-      return this.page("error", origin, 400);
+      return this.page("error", origin, 400, popup);
     }
 
     const code = firstQuery(req, "code");
-    if (!code) return this.page("error", origin, 400);
+    if (!code) return this.page("error", origin, 400, popup);
 
     try {
       const exchanged = await this.broker.exchange({
@@ -143,13 +147,13 @@ export class PlusService {
       const previous = this.readSession(req);
       const payload = this.payloadFromExchange(exchanged, previous, Date.now());
       this.writeSession(req, res, payload);
-      return this.page("connected", tx.origin, 200);
+      return this.page("connected", tx.origin, 200, popup);
     } catch (error) {
       this.logger.warn({
         message: "GameVault+ handoff failed",
         error: error instanceof Error ? error.name : String(error),
       });
-      return this.page("error", tx.origin, 400);
+      return this.page("error", tx.origin, 400, popup);
     }
   }
 
@@ -395,11 +399,12 @@ export class PlusService {
     status: PlusHandoffStatus,
     origin: string,
     httpStatus: number,
+    popup = false,
   ): PlusHandoffResult {
     const nonce = createPageNonce();
     return {
       status: httpStatus,
-      html: handoffPage(status, origin, nonce),
+      html: handoffPage(status, origin, nonce, popup),
       nonce,
     };
   }

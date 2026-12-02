@@ -66,6 +66,7 @@ export interface PlusTxPayload {
   state: string;
   verifier: string;
   origin: string;
+  popup: boolean;
   createdAt: number;
 }
 

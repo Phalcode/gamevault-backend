@@ -92,6 +92,7 @@ describe("PlusCookieCodec", () => {
       state: "state",
       verifier: "verifier",
       origin: "https://game.example",
+      popup: true,
       createdAt: 1,
     };
     expect(codec.openTx(codec.sealTx(tx))).toEqual(tx);
