@@ -1065,28 +1065,35 @@ export class FilesService implements OnApplicationBootstrap {
         `The game file "${sourcePath}" could not be found.`,
       );
     }
-    return new Promise<void>((resolve, reject) => {
-      const archiveStream = add(output, sourcePath);
-      archiveStream.on("error", async (error) => {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const archiveStream = add(output, sourcePath);
+        archiveStream.on("error", reject);
+        archiveStream.on("end", () => resolve());
+      });
+      this.logger.debug({
+        message: `Archived game.`,
+        input: sourcePath,
+        output,
+      });
+    } catch (error) {
+      this.logger.error({
+        message: `Error archiving game. Deleting potentially corrupted output file.`,
+        input: sourcePath,
+        output,
+        error,
+      });
+      try {
+        await rm(output, { force: true });
+      } catch (cleanupError) {
         this.logger.error({
-          message: `Error archiving game. Deleting potentially corrupted output file.`,
-          input: sourcePath,
+          message: "Error deleting corrupted archive.",
           output,
-          error,
+          error: cleanupError,
         });
-        await rm(output);
-        reject(error);
-      });
-
-      archiveStream.on("end", () => {
-        this.logger.debug({
-          message: `Archived game.`,
-          input: sourcePath,
-          output,
-        });
-        resolve();
-      });
-    });
+      }
+      throw error;
+    }
   }
 
   /**
