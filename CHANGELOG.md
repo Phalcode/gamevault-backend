@@ -4,6 +4,7 @@
 
 ### Changes
 
+- Temporary archive cleanup no longer retains expired timer registrations or removes a newer download's cleanup timer.
 - The GameVault+ web tab now signs in through the central Phalcode login broker. The server serves the same-origin `/api/plus` routes itself, so GameVault+ needs no separate service, `.env` or server configuration. A valid subscription is cached in an encrypted HttpOnly cookie and keeps working while the server is offline or after a restart. The cookie key is stored in the database under the setting `GAMEVAULT_PLUS_COOKIE_KEY`.
 - The single-purpose `gamevault_server` table is replaced by the general `gamevault_server_setting` key/value table. The existing server UUID is migrated automatically to the `SERVER_UUID` setting before the old table is dropped. When `SERVER_UUID` is set, it is authoritative and refreshes the stored value on startup; otherwise the stored UUID is reused.
 - GameVault+ sign-in now closes the sign-in window after the handoff and refreshes the tab that opened it. The window no longer navigates to the GameVault+ page when the browser has severed the opener relationship.
