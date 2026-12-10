@@ -18,13 +18,20 @@ jobs:
 
   docker:
     needs: test
-    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - linux/amd64
-          - linux/arm64
+        include:
+          # Every platform builds on its own native runner. Emulating arm64
+          # with QEMU is both slow and unreliable: node crashes with
+          # "qemu: uncaught target signal 4 (Illegal instruction)" during
+          # `pnpm install`. arm64 standard runners are free for public
+          # repositories.
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     outputs:
       version: ${{ steps.package-version.outputs.current-version }}
     steps:
@@ -37,9 +44,6 @@ jobs:
         if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/hotfix' || github.ref == 'refs/heads/develop'
         id: package-version
         uses: martinbeentjes/npm-get-version-action@v1.3.1
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
