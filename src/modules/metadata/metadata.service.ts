@@ -125,6 +125,81 @@ export class MetadataService {
   }
 
   /**
+   * Queues a metadata update for every game whose metadata is missing or older
+   * than the configured refresh interval.
+   *
+   * The file indexer no longer queues a job for every unchanged file, because
+   * that loaded the whole metadata graph of the library on every pass. Instead
+   * the index asks here, once per pass, and only the games that are actually
+   * due are loaded and refreshed.
+   *
+   * @returns The number of games that were queued for a metadata update.
+   */
+  async queueStaleMetadataJobs(): Promise<number> {
+    const enabledProviderSlugs = this.providers
+      .filter((provider) => provider.enabled)
+      .map((provider) => provider.slug);
+
+    if (enabledProviderSlugs.length === 0) {
+      return 0;
+    }
+
+    const ttlInDays = this.config.METADATA.TTL_IN_DAYS ?? 30;
+    const cutoff = new Date(
+      Date.now() - ttlInDays * 24 * 60 * 60 * 1000,
+    ).getTime();
+    const freshnessByGame =
+      await this.gamesService.findProviderMetadataFreshness();
+
+    const staleGameIds: number[] = [];
+    for (const [gameId, freshnessByProvider] of freshnessByGame) {
+      // A game is due when any enabled provider either never matched it or has
+      // metadata that is older than the refresh interval.
+      const isStale = enabledProviderSlugs.some((slug) => {
+        const updatedAt = freshnessByProvider.get(slug);
+        return !updatedAt || updatedAt.getTime() < cutoff;
+      });
+
+      if (isStale) {
+        staleGameIds.push(gameId);
+      }
+    }
+
+    let queuedCount = 0;
+    for (const gameId of staleGameIds) {
+      if (this.metadataJobs.has(gameId)) {
+        continue;
+      }
+
+      try {
+        await this.addUpdateMetadataJob(
+          await this.gamesService.findOneByGameIdOrFail(gameId, {
+            loadDeletedEntities: false,
+          }),
+        );
+        queuedCount++;
+      } catch (error) {
+        this.logger.warn({
+          message: "Failed to queue metadata update for game.",
+          game: { id: gameId },
+          error,
+        });
+      }
+    }
+
+    if (queuedCount > 0) {
+      this.logger.log({
+        message: "Queued metadata updates for games with outdated metadata.",
+        count: queuedCount,
+        providers: enabledProviderSlugs,
+        ttlInDays,
+      });
+    }
+
+    return queuedCount;
+  }
+
+  /**
    * Processes the queue sequentially
    */
   private async processQueue(): Promise<void> {

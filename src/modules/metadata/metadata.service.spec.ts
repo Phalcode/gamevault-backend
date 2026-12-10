@@ -70,6 +70,7 @@ describe("MetadataService", () => {
   beforeEach(() => {
     mockGamesService = {
       findOneByGameIdOrFail: vi.fn(),
+      findProviderMetadataFreshness: vi.fn().mockResolvedValue(new Map()),
       save: vi.fn().mockImplementation((g) => Promise.resolve(g)),
       generateSortTitle: vi.fn().mockReturnValue("sort-title"),
     };
@@ -692,6 +693,81 @@ describe("MetadataService", () => {
 
       expect(updateSpy).toHaveBeenCalledTimes(2);
       expect((service as any).metadataJobs.size).toBe(0);
+    });
+  });
+
+  describe("queueStaleMetadataJobs", () => {
+    beforeEach(() => {
+      vi.spyOn(service as any, "updateMetadata").mockResolvedValue(undefined);
+    });
+
+    it("does nothing when no provider is enabled", async () => {
+      service.registerProvider(createMockProvider({ enabled: false }));
+      mockGamesService.findProviderMetadataFreshness = vi.fn();
+
+      const queued = await service.queueStaleMetadataJobs();
+
+      expect(queued).toBe(0);
+      expect(
+        mockGamesService.findProviderMetadataFreshness,
+      ).not.toHaveBeenCalled();
+    });
+
+    it("queues games with missing or outdated provider metadata only", async () => {
+      service.registerProvider(
+        createMockProvider({ slug: "igdb", enabled: true }),
+      );
+      const fresh = new Date();
+      const outdated = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      mockGamesService.findProviderMetadataFreshness = vi
+        .fn()
+        .mockResolvedValue(
+          new Map([
+            [1, new Map([["igdb", fresh]])],
+            [2, new Map([["igdb", outdated]])],
+            [3, new Map()],
+          ]),
+        );
+      mockGamesService.findOneByGameIdOrFail.mockImplementation(
+        async (id: number) => ({ id, provider_metadata: [], versions: [] }),
+      );
+
+      const queued = await service.queueStaleMetadataJobs();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(queued).toBe(2);
+      expect(mockGamesService.findOneByGameIdOrFail).toHaveBeenCalledWith(2, {
+        loadDeletedEntities: false,
+      });
+      expect(mockGamesService.findOneByGameIdOrFail).toHaveBeenCalledWith(3, {
+        loadDeletedEntities: false,
+      });
+      expect(mockGamesService.findOneByGameIdOrFail).not.toHaveBeenCalledWith(
+        1,
+        expect.anything(),
+      );
+    });
+
+    it("keeps going when one game cannot be loaded", async () => {
+      service.registerProvider(
+        createMockProvider({ slug: "igdb", enabled: true }),
+      );
+      mockGamesService.findProviderMetadataFreshness = vi
+        .fn()
+        .mockResolvedValue(
+          new Map([
+            [1, new Map()],
+            [2, new Map()],
+          ]),
+        );
+      mockGamesService.findOneByGameIdOrFail
+        .mockRejectedValueOnce(new Error("gone"))
+        .mockImplementationOnce(async (id: number) => ({ id, versions: [] }));
+
+      const queued = await service.queueStaleMetadataJobs();
+
+      expect(queued).toBe(1);
+      expect(mockGamesService.findOneByGameIdOrFail).toHaveBeenCalledTimes(2);
     });
   });
 });

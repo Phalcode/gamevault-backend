@@ -32,6 +32,7 @@ import { PublisherMetadata } from "../metadata/publishers/publisher.metadata.ent
 import { TagMetadata } from "../metadata/tags/tag.metadata.entity.js";
 import { GameVersion } from "./game-version.entity.js";
 import { GamevaultGame } from "./gamevault-game.entity.js";
+import { type DuplicateCheckResult } from "./models/duplicate-check-result.interface.js";
 import { GameExistence } from "./models/game-existence.enum.js";
 import { type UpdateGameDto } from "./models/update-game.dto.js";
 
@@ -101,6 +102,10 @@ export class GamesService {
       relationLoadStrategy: "query",
     };
 
+    if (options.loadEagerRelations === false) {
+      findParameters.loadEagerRelations = false;
+    }
+
     if (options.select) {
       findParameters.select = toFindOptionsSelect<GamevaultGame>(
         options.select,
@@ -134,6 +139,71 @@ export class GamesService {
     }
 
     return this.gamesRepository.find(findParameters);
+  }
+
+  /**
+   * Returns the newest provider-metadata update time of every active game, per
+   * provider slug.
+   *
+   * The file indexer uses this to refresh only the games whose metadata is
+   * actually outdated. Only the mapping table and the timestamps are read, so
+   * the metadata payload of the whole library is never loaded for that check.
+   *
+   * @returns A map of game id to the newest update time per provider slug.
+   */
+  public async findProviderMetadataFreshness(): Promise<
+    Map<number, Map<string, Date>>
+  > {
+    const rows = await this.gamesRepository
+      .createQueryBuilder("game")
+      .leftJoin(
+        "game.provider_metadata",
+        "provider_metadata",
+        "provider_metadata.deleted_at IS NULL",
+      )
+      .select("game.id", "game_id")
+      .addSelect("provider_metadata.provider_slug", "provider_slug")
+      .addSelect(
+        "MAX(COALESCE(provider_metadata.updated_at, provider_metadata.created_at))",
+        "updated_at",
+      )
+      .where("game.deleted_at IS NULL")
+      .groupBy("game.id")
+      .addGroupBy("provider_metadata.provider_slug")
+      .getRawMany<{
+        game_id: number | string;
+        provider_slug: string | null;
+        updated_at: Date | string | null;
+      }>();
+
+    const freshness = new Map<number, Map<string, Date>>();
+    for (const row of rows) {
+      const gameId = Number(row.game_id);
+      if (!Number.isFinite(gameId)) {
+        continue;
+      }
+
+      // Games without any provider metadata still need an entry, so an enabled
+      // provider can see that nothing was matched yet.
+      const perProvider = freshness.get(gameId) ?? new Map<string, Date>();
+      freshness.set(gameId, perProvider);
+
+      if (!row.provider_slug || !row.updated_at) {
+        continue;
+      }
+
+      const updatedAt = new Date(row.updated_at);
+      if (Number.isNaN(updatedAt.getTime())) {
+        continue;
+      }
+
+      const knownUpdatedAt = perProvider.get(row.provider_slug);
+      if (!knownUpdatedAt || knownUpdatedAt < updatedAt) {
+        perProvider.set(row.provider_slug, updatedAt);
+      }
+    }
+
+    return freshness;
   }
 
   public async findRandom(options: FindOptions): Promise<GamevaultGame> {
@@ -406,10 +476,18 @@ export class GamesService {
     });
   }
 
-  /** Checks if a game exists in the database. */
+  /**
+   * Checks if a game exists in the database.
+   *
+   * This runs once per file during a full index, so it loads only what the
+   * comparison needs: the scalar game columns and the version rows. The rest of
+   * the relation graph (metadata, progresses, bookmarks) is irrelevant here and
+   * loading it used to make a full index far more expensive than the file scan
+   * itself.
+   */
   public async checkIfExistsInDatabase(
     game: GamevaultGame,
-  ): Promise<[GameExistence, GamevaultGame | undefined]> {
+  ): Promise<DuplicateCheckResult> {
     if (!game.file_path || !game.title) {
       throw new InternalServerErrorException(
         game,
@@ -417,14 +495,29 @@ export class GamesService {
       );
     }
 
+    // Fast path: a file that has already been indexed has a version row for its
+    // exact path. The game relation is loaded as an id only, so the relation
+    // graph of the game (metadata, progresses, bookmarks) is never read for
+    // every unchanged file of the library.
     const matchedVersionByPath = await this.gameVersionRepository.findOne({
-      relationLoadStrategy: "query",
       where: { file_path: game.file_path },
-      relations: toFindOptionsRelations<GameVersion>(["game"]),
+      loadRelationIds: { relations: ["game"] },
       withDeleted: true,
     });
 
-    let foundGame = matchedVersionByPath?.game;
+    let foundGame: GamevaultGame | undefined;
+    if (matchedVersionByPath) {
+      const foundGameId = Number(matchedVersionByPath.game);
+      if (Number.isFinite(foundGameId)) {
+        foundGame =
+          (await this.gamesRepository.findOne({
+            where: { id: foundGameId },
+            relationLoadStrategy: "query",
+            loadEagerRelations: false,
+            withDeleted: true,
+          })) ?? undefined;
+      }
+    }
 
     if (foundGame) {
       this.logger.debug({
@@ -441,7 +534,8 @@ export class GamesService {
           where: {
             file_path: game.file_path,
           },
-          relations: this.defaultRelations,
+          relations: toFindOptionsRelations<GamevaultGame>(["versions"]),
+          loadEagerRelations: false,
           withDeleted: true,
         })) ?? undefined;
       if (foundGame) {
@@ -467,7 +561,8 @@ export class GamesService {
           where: sortTitle
             ? [{ title: game.title }, { sort_title: sortTitle }]
             : { title: game.title },
-          relations: this.defaultRelations,
+          relations: toFindOptionsRelations<GamevaultGame>(["versions"]),
+          loadEagerRelations: false,
           withDeleted: true,
         })) || [];
 
@@ -526,17 +621,27 @@ export class GamesService {
         message: "No duplicate game match found.",
         game: logGamevaultGame(game),
       });
-      return [GameExistence.DOES_NOT_EXIST, undefined];
+      return { existence: GameExistence.DOES_NOT_EXIST };
     }
 
     if (foundGame.deleted_at) {
-      return [GameExistence.EXISTS_BUT_DELETED_IN_DATABASE, foundGame];
+      return {
+        existence: GameExistence.EXISTS_BUT_DELETED_IN_DATABASE,
+        game: foundGame,
+      };
     }
 
-    const matchedVersion = (foundGame.versions || []).find(
-      (version) => version.file_path === game.file_path,
-    );
-    const hasNormalizedVersions = (foundGame.versions || []).length > 0;
+    // The version row is only loaded by the fast path. The fallback matches run
+    // with explicit `versions` relations, so the active version for this path is
+    // the one in `foundGame.versions`.
+    const matchedVersion: GameVersion | undefined =
+      (foundGame.versions || []).find(
+        (version) => version.file_path === game.file_path,
+      ) ??
+      matchedVersionByPath ??
+      undefined;
+    const hasNormalizedVersions =
+      !!matchedVersion || (foundGame.versions || []).length > 0;
 
     const differences: string[] = [];
 
@@ -600,10 +705,18 @@ export class GamesService {
         },
         differences,
       });
-      return [GameExistence.EXISTS_BUT_ALTERED, foundGame];
+      return {
+        existence: GameExistence.EXISTS_BUT_ALTERED,
+        game: foundGame,
+        version: matchedVersion,
+      };
     }
 
-    return [GameExistence.EXISTS, foundGame];
+    return {
+      existence: GameExistence.EXISTS,
+      game: foundGame,
+      version: matchedVersion,
+    };
   }
 
   private getReleaseYear(date?: Date): number | undefined {

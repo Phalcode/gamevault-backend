@@ -5,6 +5,7 @@ import fsExtra from "fs-extra";
 import lodash from "lodash";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import packageJson from "../package.json" with { type: "json" };
@@ -203,6 +204,19 @@ function parseNumber(
     return defaultValue ?? undefined;
   }
   return number;
+}
+
+/**
+ * Default number of files a full index processes in parallel.
+ *
+ * Indexing is I/O bound because game type detection starts one archive process
+ * per file. Half of the available cores, capped at four, keeps a small NAS
+ * responsive while still using the capacity of a bigger server. A single core
+ * always stays sequential.
+ */
+function defaultIndexConcurrency(): number {
+  const cores = availableParallelism();
+  return Math.max(1, Math.min(4, Math.floor(cores / 2)));
 }
 
 function parseKibibytesToBytes(
@@ -408,7 +422,10 @@ const configuration = {
     SEARCH_EXCLUDE_DIR_REGEX: parseRegExp(
       resolveEnv("GAMES_SEARCH_EXCLUDE_DIR_REGEX"),
     ),
-    INDEX_CONCURRENCY: parseNumber(resolveEnv("GAMES_INDEX_CONCURRENCY"), 1),
+    INDEX_CONCURRENCY: parseNumber(
+      resolveEnv("GAMES_INDEX_CONCURRENCY"),
+      defaultIndexConcurrency(),
+    ),
     DEFAULT_ARCHIVE_PASSWORD:
       resolveEnv("GAMES_DEFAULT_ARCHIVE_PASSWORD") || "Anything",
     WINDOWS_SETUP_DEFAULT_INSTALL_PARAMETERS:

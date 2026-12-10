@@ -118,6 +118,7 @@ describe("FilesService", () => {
 
     metadataService = {
       addUpdateMetadataJob: vi.fn(),
+      queueStaleMetadataJobs: vi.fn().mockResolvedValue(0),
     } as any;
 
     schedulerRegistry = {
@@ -664,31 +665,109 @@ describe("FilesService", () => {
         gameVersionRepository as any,
       );
 
-    it("handles EXISTS by upserting a version", async () => {
+    it("does not touch an unchanged file that already has a version row", async () => {
       const svc = makeService();
-      gamesService.checkIfExistsInDatabase.mockResolvedValue([
-        GameExistence.EXISTS,
-        { id: 7 } as any,
-      ]);
-      vi.spyOn(svc as any, "detectType").mockResolvedValue(
-        GameType.WINDOWS_SETUP,
-      );
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.EXISTS,
+        game: { id: 7 },
+        version: {
+          id: 70,
+          file_path: "/tmp/Game.zip",
+          size: 100n,
+          type: GameType.WINDOWS_PORTABLE,
+        },
+      } as any);
+      const detectSpy = vi
+        .spyOn(svc as any, "detectType")
+        .mockResolvedValue(GameType.WINDOWS_SETUP);
       const upsertSpy = vi
         .spyOn(svc as any, "upsertIndexedVersion")
         .mockResolvedValue("job");
 
-      await (svc as any).index("/tmp/Game.zip", { size: 100 }, true);
+      const result = await (svc as any).index(
+        "/tmp/Game.zip",
+        { size: 100 },
+        true,
+      );
 
-      expect(upsertSpy).toHaveBeenCalledWith(7, expect.any(Object));
+      expect(result).toBe("unchanged");
+      expect(detectSpy).not.toHaveBeenCalled();
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(metadataService.addUpdateMetadataJob).not.toHaveBeenCalled();
+    });
+
+    it("normalizes a legacy game without a version row and keeps its stored type", async () => {
+      const svc = makeService();
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.EXISTS,
+        game: {
+          id: 7,
+          file_path: "/tmp/Game.zip",
+          size: 100n,
+          type: GameType.WINDOWS_PORTABLE,
+        },
+      } as any);
+      const detectSpy = vi
+        .spyOn(svc as any, "detectType")
+        .mockResolvedValue(GameType.WINDOWS_SETUP);
+      const upsertSpy = vi
+        .spyOn(svc as any, "upsertIndexedVersion")
+        .mockResolvedValue("job");
+
+      const result = await (svc as any).index(
+        "/tmp/Game.zip",
+        { size: 100 },
+        true,
+      );
+
+      expect(result).toBe("indexed");
+      expect(detectSpy).not.toHaveBeenCalled();
+      expect(upsertSpy).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ type: GameType.WINDOWS_PORTABLE }),
+      );
       expect(metadataService.addUpdateMetadataJob).toHaveBeenCalledWith("job");
+    });
+
+    it("restores the version row of an unchanged file that was soft-deleted", async () => {
+      const svc = makeService();
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.EXISTS,
+        game: { id: 7 },
+        version: {
+          id: 70,
+          file_path: "/tmp/Game.zip",
+          size: 100n,
+          type: GameType.WINDOWS_PORTABLE,
+          deleted_at: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      } as any);
+      const detectSpy = vi
+        .spyOn(svc as any, "detectType")
+        .mockResolvedValue(GameType.WINDOWS_SETUP);
+      const upsertSpy = vi
+        .spyOn(svc as any, "upsertIndexedVersion")
+        .mockResolvedValue("job");
+
+      const result = await (svc as any).index(
+        "/tmp/Game.zip",
+        { size: 100 },
+        true,
+      );
+
+      expect(result).toBe("indexed");
+      expect(detectSpy).not.toHaveBeenCalled();
+      expect(upsertSpy).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ type: GameType.WINDOWS_PORTABLE }),
+      );
     });
 
     it("handles DOES_NOT_EXIST by saving a new game", async () => {
       const svc = makeService();
-      gamesService.checkIfExistsInDatabase.mockResolvedValue([
-        GameExistence.DOES_NOT_EXIST,
-        undefined,
-      ]);
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.DOES_NOT_EXIST,
+      } as any);
       gamesService.save.mockResolvedValue({ id: 8 } as any);
       vi.spyOn(svc as any, "detectType").mockResolvedValue(
         GameType.WINDOWS_SETUP,
@@ -697,18 +776,23 @@ describe("FilesService", () => {
         .spyOn(svc as any, "upsertIndexedVersion")
         .mockResolvedValue("job");
 
-      await (svc as any).index("/tmp/Game.zip", { size: 100 }, true);
+      const result = await (svc as any).index(
+        "/tmp/Game.zip",
+        { size: 100 },
+        true,
+      );
 
+      expect(result).toBe("indexed");
       expect(gamesService.save).toHaveBeenCalled();
       expect(upsertSpy).toHaveBeenCalledWith(8, expect.any(Object));
     });
 
     it("handles EXISTS_BUT_DELETED_IN_DATABASE by restoring", async () => {
       const svc = makeService();
-      gamesService.checkIfExistsInDatabase.mockResolvedValue([
-        GameExistence.EXISTS_BUT_DELETED_IN_DATABASE,
-        { id: 9 } as any,
-      ]);
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.EXISTS_BUT_DELETED_IN_DATABASE,
+        game: { id: 9 },
+      } as any);
       gamesService.restore.mockResolvedValue({ id: 9 } as any);
       vi.spyOn(svc as any, "detectType").mockResolvedValue(
         GameType.WINDOWS_SETUP,
@@ -723,22 +807,108 @@ describe("FilesService", () => {
       expect(upsertSpy).toHaveBeenCalledWith(9, expect.any(Object));
     });
 
-    it("handles EXISTS_BUT_ALTERED", async () => {
+    it("detects the type again when an altered file really changed", async () => {
       const svc = makeService();
-      gamesService.checkIfExistsInDatabase.mockResolvedValue([
-        GameExistence.EXISTS_BUT_ALTERED,
-        { id: 10 } as any,
-      ]);
-      vi.spyOn(svc as any, "detectType").mockResolvedValue(
-        GameType.WINDOWS_SETUP,
-      );
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.EXISTS_BUT_ALTERED,
+        game: { id: 10 },
+        version: {
+          id: 100,
+          file_path: "/tmp/Game.zip",
+          size: 50n,
+          type: GameType.WINDOWS_PORTABLE,
+        },
+      } as any);
+      const detectSpy = vi
+        .spyOn(svc as any, "detectType")
+        .mockResolvedValue(GameType.WINDOWS_SETUP);
       const upsertSpy = vi
         .spyOn(svc as any, "upsertIndexedVersion")
         .mockResolvedValue("job");
 
       await (svc as any).index("/tmp/Game.zip", { size: 100 }, true);
 
-      expect(upsertSpy).toHaveBeenCalledWith(10, expect.any(Object));
+      expect(detectSpy).toHaveBeenCalledTimes(1);
+      expect(upsertSpy).toHaveBeenCalledWith(
+        10,
+        expect.objectContaining({ type: GameType.WINDOWS_SETUP }),
+      );
+    });
+
+    it("keeps the stored type of an altered file that did not change on disk", async () => {
+      const svc = makeService();
+      gamesService.checkIfExistsInDatabase.mockResolvedValue({
+        existence: GameExistence.EXISTS_BUT_ALTERED,
+        game: { id: 10 },
+        version: {
+          id: 100,
+          file_path: "/tmp/Game.zip",
+          size: 100n,
+          type: GameType.WINDOWS_PORTABLE,
+        },
+      } as any);
+      const detectSpy = vi
+        .spyOn(svc as any, "detectType")
+        .mockResolvedValue(GameType.WINDOWS_SETUP);
+      const upsertSpy = vi
+        .spyOn(svc as any, "upsertIndexedVersion")
+        .mockResolvedValue("job");
+
+      await (svc as any).index("/tmp/Game.zip", { size: 100 }, true);
+
+      expect(detectSpy).not.toHaveBeenCalled();
+      expect(upsertSpy).toHaveBeenCalledWith(
+        10,
+        expect.objectContaining({ type: GameType.WINDOWS_PORTABLE }),
+      );
+    });
+  });
+
+  describe("index concurrency and deduplication", () => {
+    it("skips a file that is already being indexed", async () => {
+      const svc = new FilesService(
+        gamesService,
+        metadataService,
+        schedulerRegistry,
+        gameVersionRepository as any,
+      );
+      const indexFileSpy = vi
+        .spyOn(svc as any, "indexFile")
+        .mockResolvedValue("indexed");
+      (svc as any).filesInFlight.add("/tmp/Game.zip");
+
+      const result = await (svc as any).index(
+        "/tmp/Game.zip",
+        { size: 100 },
+        true,
+      );
+
+      expect(result).toBe("ignored");
+      expect(indexFileSpy).not.toHaveBeenCalled();
+    });
+
+    it("always uses at least one worker and never exceeds the file count", () => {
+      const svc = new FilesService(
+        gamesService,
+        metadataService,
+        schedulerRegistry,
+        gameVersionRepository as any,
+      );
+      const original = (configuration as any).GAMES.INDEX_CONCURRENCY;
+
+      (configuration as any).GAMES.INDEX_CONCURRENCY = 0;
+      expect((svc as any).resolveIndexConcurrency(10)).toBe(1);
+
+      (configuration as any).GAMES.INDEX_CONCURRENCY = 4;
+      expect((svc as any).resolveIndexConcurrency(2)).toBe(2);
+
+      (configuration as any).GAMES.INDEX_CONCURRENCY = 1000;
+      expect((svc as any).resolveIndexConcurrency(10)).toBe(10);
+
+      (configuration as any).GAMES.INDEX_CONCURRENCY = Number.NaN;
+      expect((svc as any).resolveIndexConcurrency(10)).toBe(1);
+
+      (configuration as any).GAMES.INDEX_CONCURRENCY = original;
     });
   });
 
@@ -873,23 +1043,20 @@ describe("FilesService", () => {
         },
       ] as any);
 
-      gameVersionRepository.find
-        .mockResolvedValueOnce([
-          {
-            id: 900,
-            game: { id: 152, deleted_at: new Date("2023-06-07T21:00:06.370Z") },
-            file_path: "/files/Honey, I Joined a Cult (2021).7z",
-            deleted_at: undefined,
-          },
-        ] as any)
-        .mockResolvedValueOnce([
-          {
-            id: 701,
-            game: { id: 77 },
-            file_path: "/tmp/test-files/Shared Existing File.zip",
-            deleted_at: new Date("2026-01-01T00:00:00.000Z"),
-          },
-        ] as any);
+      gameVersionRepository.find.mockResolvedValueOnce([
+        {
+          id: 900,
+          game: { id: 152, deleted_at: new Date("2023-06-07T21:00:06.370Z") },
+          file_path: "/files/Honey, I Joined a Cult (2021).7z",
+          deleted_at: undefined,
+        },
+        {
+          id: 701,
+          game: { id: 77 },
+          file_path: "/tmp/test-files/Shared Existing File.zip",
+          deleted_at: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      ] as any);
 
       vi.spyOn(service as any, "readAllFiles").mockResolvedValueOnce([
         {
@@ -914,17 +1081,15 @@ describe("FilesService", () => {
         },
       ] as any);
 
-      gameVersionRepository.find
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          {
-            id: 501,
-            game: { id: 1294 },
-            file_path: "/tmp/test-files/Order of the Sinking Star.rar",
-            version: "1.0",
-            deleted_at: undefined,
-          },
-        ] as any);
+      gameVersionRepository.find.mockResolvedValueOnce([
+        {
+          id: 501,
+          game: { id: 1294 },
+          file_path: "/tmp/test-files/Order of the Sinking Star.rar",
+          version: "1.0",
+          deleted_at: undefined,
+        },
+      ] as any);
 
       // The scan ran before the file was uploaded, so its snapshot is stale and
       // knows nothing about the version that the watcher just indexed.
@@ -945,17 +1110,15 @@ describe("FilesService", () => {
         { id: 1294, file_path: "/tmp/test-files/ZED ZONE.rar" },
       ] as any);
 
-      gameVersionRepository.find
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          {
-            id: 502,
-            game: { id: 1294 },
-            file_path: "/tmp/test-files/ZED ZONE.rar",
-            version: "1.0",
-            deleted_at: undefined,
-          },
-        ] as any);
+      gameVersionRepository.find.mockResolvedValueOnce([
+        {
+          id: 502,
+          game: { id: 1294 },
+          file_path: "/tmp/test-files/ZED ZONE.rar",
+          version: "1.0",
+          deleted_at: undefined,
+        },
+      ] as any);
 
       vi.spyOn(service as any, "readAllFiles").mockResolvedValueOnce([]);
       fsExtra.pathExists.mockImplementation(
@@ -993,17 +1156,15 @@ describe("FilesService", () => {
         { id: 1295, file_path: "/tmp/test-files/Excluded.rar" },
       ] as any);
 
-      gameVersionRepository.find
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          {
-            id: 503,
-            game: { id: 1295 },
-            file_path: "/tmp/test-files/Excluded.rar",
-            version: "1.0",
-            deleted_at: undefined,
-          },
-        ] as any);
+      gameVersionRepository.find.mockResolvedValueOnce([
+        {
+          id: 503,
+          game: { id: 1295 },
+          file_path: "/tmp/test-files/Excluded.rar",
+          version: "1.0",
+          deleted_at: undefined,
+        },
+      ] as any);
 
       vi.spyOn(service as any, "readAllFiles").mockResolvedValueOnce([]);
       // Present on disk, but the indexer no longer wants it in the library.
@@ -1021,31 +1182,29 @@ describe("FilesService", () => {
         { id: 42, file_path: "/tmp/test-files/Kept.zip" },
       ] as any);
 
-      gameVersionRepository.find
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          {
-            id: 1,
-            game: { id: 42 },
-            file_path: "/tmp/test-files/Kept.zip",
-            version: "1.0",
-            deleted_at: undefined,
-          },
-          {
-            id: 2,
-            game: { id: 42 },
-            file_path: "/tmp/test-files/Uploaded While Scanning.rar",
-            version: "1.1",
-            deleted_at: undefined,
-          },
-          {
-            id: 3,
-            game: { id: 42 },
-            file_path: "/tmp/test-files/Removed From Disk.zip",
-            version: "1.2",
-            deleted_at: undefined,
-          },
-        ] as any);
+      gameVersionRepository.find.mockResolvedValueOnce([
+        {
+          id: 1,
+          game: { id: 42 },
+          file_path: "/tmp/test-files/Kept.zip",
+          version: "1.0",
+          deleted_at: undefined,
+        },
+        {
+          id: 2,
+          game: { id: 42 },
+          file_path: "/tmp/test-files/Uploaded While Scanning.rar",
+          version: "1.1",
+          deleted_at: undefined,
+        },
+        {
+          id: 3,
+          game: { id: 42 },
+          file_path: "/tmp/test-files/Removed From Disk.zip",
+          version: "1.2",
+          deleted_at: undefined,
+        },
+      ] as any);
 
       vi.spyOn(service as any, "readAllFiles").mockResolvedValueOnce([
         { path: "/tmp/test-files/Kept.zip", size: 1 },
@@ -1061,29 +1220,83 @@ describe("FilesService", () => {
       expect(gameVersionRepository.softDelete).toHaveBeenCalledWith([3]);
       expect(gamesService.delete).not.toHaveBeenCalled();
     });
+
+    it("should load the versions of all games only once", async () => {
+      configuration.TESTING.MOCK_FILES = false;
+
+      gamesService.find.mockResolvedValueOnce([
+        { id: 1, file_path: "/tmp/test-files/A.zip" },
+        { id: 2, file_path: "/tmp/test-files/B.zip" },
+        { id: 3, file_path: "/tmp/test-files/C.zip" },
+      ] as any);
+      gameVersionRepository.find.mockResolvedValueOnce([
+        {
+          id: 11,
+          game: { id: 1 },
+          file_path: "/tmp/test-files/A.zip",
+          deleted_at: undefined,
+        },
+        {
+          id: 22,
+          game: { id: 2 },
+          file_path: "/tmp/test-files/B.zip",
+          deleted_at: undefined,
+        },
+        {
+          id: 33,
+          game: { id: 3 },
+          file_path: "/tmp/test-files/C.zip",
+          deleted_at: undefined,
+        },
+      ] as any);
+
+      vi.spyOn(service as any, "readAllFiles").mockResolvedValueOnce([
+        { path: "/tmp/test-files/A.zip", size: 1 },
+        { path: "/tmp/test-files/B.zip", size: 1 },
+        { path: "/tmp/test-files/C.zip", size: 1 },
+      ]);
+
+      await (service as any).checkIntegrity();
+
+      expect(gameVersionRepository.find).toHaveBeenCalledTimes(1);
+      expect(gameVersionRepository.softDelete).not.toHaveBeenCalled();
+      expect(gamesService.delete).not.toHaveBeenCalled();
+    });
   });
 
-  describe("runScheduledIndex", () => {
+  describe("indexAllFiles", () => {
     it("should not start a second scan while one is still running", async () => {
-      const indexSpy = vi
-        .spyOn(service, "indexAllFiles")
-        .mockResolvedValue(undefined as any);
+      const performSpy = vi
+        .spyOn(service as any, "performFullIndex")
+        .mockResolvedValue(undefined);
+      (service as any).fullIndexInProgress = true;
+
+      await service.indexAllFiles("manual");
+
+      expect(performSpy).not.toHaveBeenCalled();
+    });
+
+    it("should run a scan when none is running", async () => {
+      const performSpy = vi
+        .spyOn(service as any, "performFullIndex")
+        .mockResolvedValue(undefined);
+      (service as any).fullIndexInProgress = false;
+
+      await service.indexAllFiles("manual");
+
+      expect(performSpy).toHaveBeenCalledTimes(1);
+      expect((service as any).fullIndexInProgress).toBe(false);
+    });
+
+    it("should guard the interval scan through the same entry point", async () => {
+      const performSpy = vi
+        .spyOn(service as any, "performFullIndex")
+        .mockResolvedValue(undefined);
       (service as any).fullIndexInProgress = true;
 
       await (service as any).runScheduledIndex();
 
-      expect(indexSpy).not.toHaveBeenCalled();
-    });
-
-    it("should start a scan when none is running", async () => {
-      const indexSpy = vi
-        .spyOn(service, "indexAllFiles")
-        .mockResolvedValue(undefined as any);
-      (service as any).fullIndexInProgress = false;
-
-      await (service as any).runScheduledIndex();
-
-      expect(indexSpy).toHaveBeenCalledTimes(1);
+      expect(performSpy).not.toHaveBeenCalled();
     });
   });
 

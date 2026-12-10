@@ -16,6 +16,11 @@
 - [#425](https://github.com/Phalcode/gamevault-backend/issues/425) OAuth2/SSO logins can now return to a native app that opens the login in the system browser and waits on a local port, as RFC 8252 describes: `client_origin=http://127.0.0.1:<port>` and `http://[::1]:<port>` are accepted without an entry in `SERVER_CORS_ALLOWED_ORIGINS`. Such a login needs a PKCE `code_challenge` (`code_challenge_method=S256`) and returns a one-time code, which the app exchanges for its tokens at `POST /api/auth/oauth2/token`. CORS is not affected. You can turn it off with `AUTH_OAUTH2_LOOPBACK_RETURN_ENABLED=false`.
 - [#430](https://github.com/Phalcode/gamevault-backend/issues/430) Games without a metadata match no longer log "No metadata sources available" as a warning. That warning now only appears when no metadata provider is enabled at all; unmatched games are logged at debug level instead.
 - Anonymous usage reports send far fewer events. The per-route request breakdown is gone and the `/api/status` endpoint that every client polls is no longer counted at all, which alone removes most of the reported traffic. Failed requests are now reported as one aggregated `api_error` event instead of several separate ones, media garbage collection only reports runs that actually deleted something, and progress updates are aggregated. What is still reported is unchanged: startup and daily snapshot statistics, total request volume, downloads, registrations, savefile usage and sampled server errors. No user names, ids, IPs, game titles or file paths are sent.
+- [#429](https://github.com/Phalcode/gamevault-backend/issues/429) A full index no longer re-detects the game type of unchanged files. Before, every scan listed every archive with 7z again, so a large library was read from disk on each pass and the server stayed at full load. The type is now detected once and only again when the file itself changes.
+- [#429](https://github.com/Phalcode/gamevault-backend/issues/429) A full index can no longer run twice at the same time. Startup, the interval scan and a manual reindex now share one guard, so a second pass is skipped while one is running instead of competing with it over the same files.
+- File indexing is much lighter on large libraries. Unchanged files only cost a database lookup instead of rewriting their version and refreshing their metadata, the integrity check reads all versions in one query instead of one query per game, and the pass logs its progress plus a summary of how many files were new, changed, skipped or failed.
+- `GAMES_INDEX_CONCURRENCY` now defaults to half of the available CPU cores, between 1 and 4, instead of always 1. The value is capped at 32 so a misconfiguration cannot overload the server.
+- Metadata is now refreshed by a batched check after each index instead of one job per unchanged file. Games whose metadata is missing or older than `METADATA_TTL_IN_DAYS` are still updated automatically, without loading the metadata of the whole library on every pass.
 
 ### Thanks
 
@@ -23,6 +28,7 @@
 - @utlilb
 - @MoSattler
 - @fpiesche
+- @TOXSYA
 
 ## 17.2.0
 

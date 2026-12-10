@@ -16,11 +16,9 @@ import node7z from "node-7z";
 import { randomBytes } from "node:crypto";
 import path, { basename } from "node:path";
 import { type Readable } from "node:stream";
-import { from, lastValueFrom } from "rxjs";
-import { mergeMap } from "rxjs/operators";
 import filenameSanitizer from "sanitize-filename";
 import { Throttle } from "stream-throttle";
-import { IsNull, Not, Repository } from "typeorm";
+import { Repository } from "typeorm";
 import unidecode from "unidecode";
 const { access, constants, createReadStream, move, pathExists, rm, stat } =
   fsExtra;
@@ -47,6 +45,28 @@ import {
   sortGameVersions,
 } from "./version-selection.util.js";
 
+/** How many files a full index processes before it logs its progress. */
+const INDEX_PROGRESS_LOG_INTERVAL = 500;
+
+/** Upper bound for parallel file indexing, so a misconfiguration cannot
+ *  saturate a server with I/O and archive processes. */
+const MAX_INDEX_CONCURRENCY = 32;
+
+/** What happened to one file while indexing it. */
+enum IndexResult {
+  /** The file did not change since it was indexed, so nothing was written. */
+  UNCHANGED = "unchanged",
+  /** The file was newly indexed or its stored information was updated. */
+  INDEXED = "indexed",
+  /** The file was ignored, because it is unsupported, empty or already busy. */
+  IGNORED = "ignored",
+  /** Indexing the file failed and was logged. */
+  FAILED = "failed",
+}
+
+/** Per-pass counters of what happened to the scanned files. */
+type IndexSummary = Record<IndexResult, number>;
+
 @Injectable()
 export class FilesService implements OnApplicationBootstrap {
   private readonly logger = new Logger(this.constructor.name);
@@ -61,6 +81,10 @@ export class FilesService implements OnApplicationBootstrap {
   /** True while a full filesystem scan is running, so the interval scan never
    *  starts a second one over the same volume. */
   private fullIndexInProgress = false;
+
+  /** File paths that are being indexed right now, so the file watcher and a
+   *  running full index do not index the same file twice. */
+  private readonly filesInFlight = new Set<string>();
 
   constructor(
     private readonly gamesService: GamesService,
@@ -78,7 +102,7 @@ export class FilesService implements OnApplicationBootstrap {
         message: "Skipping File Watcher.",
         reason: "TESTING_MOCK_FILES is set to true.",
       });
-      this.indexAllFiles();
+      this.startFullIndex("startup");
       return;
     }
 
@@ -99,7 +123,24 @@ export class FilesService implements OnApplicationBootstrap {
       .on("error", (error) =>
         this.logger.error({ message: "Error in Filewatcher.", error }),
       );
-    this.indexAllFiles();
+    this.startFullIndex("startup");
+  }
+
+  /**
+   * Runs a full index in the background.
+   *
+   * Startup indexing must not delay the application from becoming ready, and a
+   * failing pass must not end up as an unhandled rejection, so failures are only
+   * logged here.
+   */
+  private startFullIndex(trigger: string): void {
+    void this.indexAllFiles(trigger).catch((error) =>
+      this.logger.error({
+        message: "Full file index failed.",
+        trigger,
+        error,
+      }),
+    );
   }
 
   @Cron(
@@ -111,64 +152,154 @@ export class FilesService implements OnApplicationBootstrap {
     },
   )
   /**
-   * Runs the interval scan, unless a full scan is still running.
+   * Runs the interval scan.
    *
    * A scan can outlive its own interval on large libraries. Two scans running at
    * the same time would each compare their own (older) file snapshot against
-   * the versions the other one just indexed, so the interval never starts a
-   * second scan. Files uploaded in the meantime are picked up by the watcher,
-   * and the running scan already covers the whole volume.
+   * the versions the other one just indexed, so overlapping passes are
+   * prevented centrally in {@link indexAllFiles}, which every entry point
+   * (startup, interval and manual reindex) goes through.
    */
   private async runScheduledIndex() {
+    await this.indexAllFiles("interval");
+  }
+
+  /**
+   * Scans the filesystem for all games and indexes them.
+   *
+   * Only one full pass runs at a time, no matter who asks for it. A second pass
+   * would compare its own file snapshot against versions the running one just
+   * indexed, and it would read the library from disk twice at the same time.
+   */
+  public async indexAllFiles(trigger = "manual"): Promise<void> {
     if (this.fullIndexInProgress) {
       this.logger.warn({
-        message: "Skipping scheduled file index.",
-        reason: "A full file index is still running.",
+        message: "Skipping full file index.",
+        reason: "A full file index is already running.",
+        trigger,
       });
       return;
     }
 
-    await this.indexAllFiles();
-  }
-
-  /** Scans the filesystem for all games and indexes them. */
-  public async indexAllFiles() {
     this.fullIndexInProgress = true;
     try {
-      await this.performFullIndex();
+      await this.performFullIndex(trigger);
     } finally {
       this.fullIndexInProgress = false;
     }
   }
 
   /** Walks the files volume, indexes every file found and verifies the result. */
-  private async performFullIndex() {
+  private async performFullIndex(trigger: string) {
+    const startedAt = Date.now();
     const files = await this.readAllFiles();
+    const concurrency = this.resolveIndexConcurrency(files.length);
+
     this.logger.log({
       message: "Starting full file index.",
+      trigger,
       count: files.length,
+      concurrency,
     });
 
-    if (files.length > 0) {
-      await lastValueFrom(
-        from(files).pipe(
-          mergeMap(
-            (file) =>
-              this.index(file.path, { size: Number(file.size) } as Stats, true),
-            configuration.GAMES.INDEX_CONCURRENCY,
-          ),
-        ),
-      );
-    }
-
-    this.logger.log({
-      message: "Finished full file index.",
-      count: files.length,
-    });
+    const summary = await this.indexScannedFiles(files, concurrency);
 
     this.runDebouncedIntegrityCheck.cancel();
     await this.checkIntegrity(files);
     await this.mergeDuplicateGames();
+    await this.refreshOutdatedMetadata();
+
+    this.logger.log({
+      message: "Finished full file index.",
+      trigger,
+      count: files.length,
+      duration_ms: Date.now() - startedAt,
+      ...summary,
+    });
+  }
+
+  /**
+   * Indexes the scanned files with a bounded number of parallel workers.
+   *
+   * Indexing is I/O bound (file stats, archive listing), so more than one worker
+   * helps on capable servers while a single worker keeps a small NAS readable.
+   * Progress is logged so a large library does not look stuck.
+   */
+  private async indexScannedFiles(
+    files: File[],
+    concurrency: number,
+  ): Promise<IndexSummary> {
+    const summary: IndexSummary = {
+      [IndexResult.UNCHANGED]: 0,
+      [IndexResult.INDEXED]: 0,
+      [IndexResult.IGNORED]: 0,
+      [IndexResult.FAILED]: 0,
+    };
+
+    let nextFileIndex = 0;
+    let processedCount = 0;
+
+    const worker = async () => {
+      while (nextFileIndex < files.length) {
+        const file = files[nextFileIndex];
+        nextFileIndex++;
+        if (!file) {
+          continue;
+        }
+
+        const result = await this.index(
+          file.path,
+          { size: Number(file.size) } as Stats,
+          true,
+        );
+        summary[result]++;
+
+        processedCount++;
+        if (processedCount % INDEX_PROGRESS_LOG_INTERVAL === 0) {
+          this.logger.log({
+            message: "Full file index progress.",
+            processed: processedCount,
+            count: files.length,
+            ...summary,
+          });
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return summary;
+  }
+
+  /** Number of files to index in parallel, clamped to a sane range. */
+  private resolveIndexConcurrency(fileCount: number): number {
+    const configured = Number(configuration.GAMES.INDEX_CONCURRENCY);
+    const concurrency = Number.isFinite(configured)
+      ? Math.floor(configured)
+      : 1;
+
+    return Math.max(
+      1,
+      Math.min(concurrency, MAX_INDEX_CONCURRENCY, Math.max(fileCount, 1)),
+    );
+  }
+
+  /**
+   * Queues metadata updates for the games whose metadata is missing or older
+   * than the configured refresh interval.
+   *
+   * Unchanged files no longer queue a metadata job each (that loaded the whole
+   * metadata graph of the library on every pass), so this keeps the metadata
+   * refresh working while the index stays cheap.
+   */
+  private async refreshOutdatedMetadata(): Promise<void> {
+    try {
+      await this.metadataService.queueStaleMetadataJobs();
+    } catch (error) {
+      this.logger.error({
+        message: "Failed to queue metadata refreshes after the file index.",
+        error,
+      });
+    }
   }
 
   /**
@@ -187,6 +318,7 @@ export class FilesService implements OnApplicationBootstrap {
     const games = await this.gamesService.find({
       loadDeletedEntities: false,
       loadRelations: false,
+      loadEagerRelations: false,
       select: [
         "id",
         "title",
@@ -516,10 +648,18 @@ export class FilesService implements OnApplicationBootstrap {
     return { path: targetPath };
   }
 
-  /** Indexes a single file and updates the database accordingly. */
-  private async index(path: string, stats?: Stats, skipIntegrityCheck = false) {
+  /**
+   * Indexes a single file and updates the database accordingly.
+   *
+   * @returns What happened to the file, so a full index can report a summary.
+   */
+  private async index(
+    path: string,
+    stats?: Stats,
+    skipIntegrityCheck = false,
+  ): Promise<IndexResult> {
     if (!path || !this.isValidFilePath(path)) {
-      return;
+      return IndexResult.IGNORED;
     }
 
     const size = BigInt(stats?.size || 0);
@@ -527,16 +667,32 @@ export class FilesService implements OnApplicationBootstrap {
       if (!skipIntegrityCheck) {
         this.runDebouncedIntegrityCheck();
       }
-      return;
+      return IndexResult.IGNORED;
     }
 
-    // Log the initial ingestion message
-    this.logger.log({
-      message: "Ingesting game.",
-      path,
-      size,
-    });
+    // The file watcher and a running full index can report the same file at the
+    // same moment. Indexing it twice would only duplicate database work.
+    if (this.filesInFlight.has(path)) {
+      this.logger.debug({
+        message: "Skipping file that is already being indexed.",
+        path,
+      });
+      return IndexResult.IGNORED;
+    }
 
+    this.filesInFlight.add(path);
+    try {
+      return await this.indexFile(path, size);
+    } finally {
+      this.filesInFlight.delete(path);
+      if (!skipIntegrityCheck) {
+        this.runDebouncedIntegrityCheck();
+      }
+    }
+  }
+
+  /** Indexes one file that already passed the basic checks. */
+  private async indexFile(path: string, size: bigint): Promise<IndexResult> {
     const gameToIndex = new GamevaultGame();
     const filename = basename(path);
     gameToIndex.size = size;
@@ -551,9 +707,11 @@ export class FilesService implements OnApplicationBootstrap {
 
     try {
       // Check if the game already exists in the database
-      const existingGameTuple: [GameExistence, GamevaultGame | undefined] =
-        await this.gamesService.checkIfExistsInDatabase(gameToIndex);
-      const existingGame = existingGameTuple[1];
+      const {
+        existence,
+        game: existingGame,
+        version: storedVersion,
+      } = await this.gamesService.checkIfExistsInDatabase(gameToIndex);
 
       // Prepare log messages based on game existence status
       const logMessageMap = {
@@ -565,31 +723,50 @@ export class FilesService implements OnApplicationBootstrap {
 
       // Log the corresponding message based on game existence
       this.logger.debug({
-        message: logMessageMap[existingGameTuple[0]],
+        message: logMessageMap[existence],
         game: logGamevaultGame(gameToIndex),
         ...(existingGame && { existingGame: logGamevaultGame(existingGame) }),
       });
 
+      // An unchanged file needs no version row written, unless it was indexed
+      // before normalized versions existed or its version row was removed.
+      const needsWrite =
+        existence !== GameExistence.EXISTS ||
+        this.needsVersionRowWrite(storedVersion);
+
+      if (!needsWrite) {
+        return IndexResult.UNCHANGED;
+      }
+
+      this.logger.log({
+        message: "Ingesting game.",
+        path,
+        size,
+      });
+
       // Handle different cases of game existence
-      switch (existingGameTuple[0]) {
-        case GameExistence.EXISTS:
-        case GameExistence.EXISTS_BUT_ALTERED: {
-          // Keep legacy rows normalized while preserving current default file path.
-          gameToIndex.type = await this.detectType(gameToIndex.file_path);
+      switch (existence) {
+        case GameExistence.EXISTS: {
+          // The file is unchanged, so the stored type is still correct and must
+          // not be detected again: detecting it lists the whole archive, which
+          // made a full index read the entire library from disk (issue #429).
+          gameToIndex.type =
+            this.resolveStoredType(existingGame, storedVersion, path, size) ??
+            (await this.detectType(path));
           this.metadataService.addUpdateMetadataJob(
             await this.upsertIndexedVersion(existingGame!.id, gameToIndex),
           );
-          break;
+          return IndexResult.INDEXED;
         }
 
         case GameExistence.DOES_NOT_EXIST: {
           // If it doesn't exist, detect the type and save it
-          gameToIndex.type = await this.detectType(gameToIndex.file_path);
+          gameToIndex.type = await this.detectType(path);
           const savedGame = await this.gamesService.save(gameToIndex);
           this.metadataService.addUpdateMetadataJob(
             await this.upsertIndexedVersion(savedGame.id, gameToIndex),
           );
-          break;
+          return IndexResult.INDEXED;
         }
 
         case GameExistence.EXISTS_BUT_DELETED_IN_DATABASE: {
@@ -597,13 +774,29 @@ export class FilesService implements OnApplicationBootstrap {
           const restoredGame = await this.gamesService.restore(
             existingGame!.id,
           );
-          gameToIndex.type = await this.detectType(gameToIndex.file_path);
+          gameToIndex.type =
+            this.resolveStoredType(existingGame, storedVersion, path, size) ??
+            (await this.detectType(path));
           this.metadataService.addUpdateMetadataJob(
             await this.upsertIndexedVersion(restoredGame.id, gameToIndex),
           );
-          break;
+          return IndexResult.INDEXED;
+        }
+
+        case GameExistence.EXISTS_BUT_ALTERED: {
+          // Only the contents decide the type, so an unchanged file keeps its
+          // stored type even when other attributes changed (issue #429).
+          gameToIndex.type =
+            this.resolveStoredType(existingGame, storedVersion, path, size) ??
+            (await this.detectType(path));
+          this.metadataService.addUpdateMetadataJob(
+            await this.upsertIndexedVersion(existingGame!.id, gameToIndex),
+          );
+          return IndexResult.INDEXED;
         }
       }
+
+      return IndexResult.UNCHANGED;
     } catch (error) {
       // Log an error message if something goes wrong
       this.logger.error({
@@ -611,11 +804,53 @@ export class FilesService implements OnApplicationBootstrap {
         game: { id: gameToIndex.id, path },
         error,
       });
+      return IndexResult.FAILED;
+    }
+  }
+
+  /**
+   * Whether the normalized version row of the file has to be written.
+   *
+   * Files indexed before normalized versions existed only have legacy scalar
+   * columns, and version rows of removed files stay soft-deleted until they are
+   * upserted again.
+   */
+  private needsVersionRowWrite(
+    storedVersion: GameVersion | undefined,
+  ): boolean {
+    return !storedVersion || !!storedVersion.deleted_at;
+  }
+
+  /**
+   * Returns the game type that is already stored for this file, when it is
+   * still valid.
+   *
+   * The type only depends on the contents of the file, so it is reused as long
+   * as the file did not change on disk. `undefined` means the type has to be
+   * detected again, which lists the archive.
+   */
+  private resolveStoredType(
+    existingGame: GamevaultGame | undefined,
+    storedVersion: GameVersion | undefined,
+    filePath: string,
+    size: bigint,
+  ): GameType | undefined {
+    if (storedVersion) {
+      return BigInt(storedVersion.size ?? 0) === size
+        ? storedVersion.type || undefined
+        : undefined;
     }
 
-    if (!skipIntegrityCheck) {
-      this.runDebouncedIntegrityCheck();
+    // Legacy rows have no version row yet. Their type was detected from the same
+    // file, and the size tells whether that file changed since then.
+    if (
+      existingGame?.file_path === filePath &&
+      BigInt(existingGame.size ?? 0) === size
+    ) {
+      return existingGame.type || undefined;
     }
+
+    return undefined;
   }
 
   /** Upserts one indexed file as an available version of the game. */
@@ -661,14 +896,24 @@ export class FilesService implements OnApplicationBootstrap {
 
     // Persist only scalar game fields to avoid relation graph side effects.
     await this.gamesService.save(gamePatch);
-    const updatedGame = await this.gamesService.findOneByGameIdOrFail(id, {
-      loadDeletedEntities: false,
-    });
+
+    // Reuse the already loaded game for the metadata job instead of reading it a
+    // second time. Only the mirrored version fields and the version list
+    // changed, and the job needs those for its own checks.
+    this.applyVersionToGame(gameToUpdate, selectedVersion);
+    gameToUpdate.versions = availableVersions;
+    if (gamePatch.title !== undefined) {
+      gameToUpdate.title = gamePatch.title;
+    }
+    if (gamePatch.sort_title !== undefined) {
+      gameToUpdate.sort_title = gamePatch.sort_title;
+    }
+
     this.logger.log({
       message: `Updated game versions based on file changes.`,
-      game: logGamevaultGame(updatedGame),
+      game: logGamevaultGame(gameToUpdate),
     });
-    return updatedGame;
+    return gameToUpdate;
   }
 
   /** Upserts one normalized release row for a game and indexed file. */
@@ -1146,6 +1391,7 @@ export class FilesService implements OnApplicationBootstrap {
     const gamesInDatabase = await this.gamesService.find({
       loadDeletedEntities: false,
       loadRelations: false,
+      loadEagerRelations: false,
       select: [
         "id",
         "file_path",
@@ -1185,19 +1431,18 @@ export class FilesService implements OnApplicationBootstrap {
       count: gamesInDatabase.length,
     });
 
-    await this.cleanupDanglingVersionsForDeletedGames();
+    // Load the version rows once for the whole library instead of querying them
+    // per game, which added one query per game to every full index.
+    const versionsByGameId = await this.loadVersionsByGameId();
+
+    await this.cleanupDanglingVersionsForDeletedGames(versionsByGameId);
 
     const fsPaths = new Set(gamesInFileSystem.map((f) => f.path));
     const checkedGames: GamevaultGame[] = [];
     const rescuedVersions: string[] = [];
     for (const gameInDatabase of gamesInDatabase) {
       try {
-        const persistedVersions = await this.gameVersionRepository.find({
-          where: { game: { id: gameInDatabase.id } },
-          relationLoadStrategy: "query",
-          relations: toFindOptionsRelations<GameVersion>(["game"]),
-          withDeleted: true,
-        });
+        const persistedVersions = versionsByGameId.get(gameInDatabase.id) ?? [];
 
         const activePersistedVersions = persistedVersions.filter(
           (version) => !version.deleted_at,
@@ -1314,23 +1559,52 @@ export class FilesService implements OnApplicationBootstrap {
     return checkedGames;
   }
 
-  /** Soft-deletes active versions that still belong to already deleted games. */
-  private async cleanupDanglingVersionsForDeletedGames(): Promise<void> {
-    const danglingVersions = await this.gameVersionRepository.find({
-      where: {
-        deleted_at: IsNull(),
-        game: {
-          deleted_at: Not(IsNull()),
-        },
-      },
+  /**
+   * Loads every version row once and groups it by game id.
+   *
+   * The integrity check needs the versions of all games at once, so querying
+   * them per game made a full index issue one query per game on top of the file
+   * scan.
+   */
+  private async loadVersionsByGameId(): Promise<Map<number, GameVersion[]>> {
+    const versions = await this.gameVersionRepository.find({
       relationLoadStrategy: "query",
       relations: toFindOptionsRelations<GameVersion>(["game"]),
+      loadEagerRelations: false,
       withDeleted: true,
     });
 
-    const danglingVersionIds = danglingVersions
-      .map((version) => version.id)
-      .filter((id): id is number => Number.isFinite(id));
+    const versionsByGameId = new Map<number, GameVersion[]>();
+    for (const version of versions) {
+      const gameId = Number(version.game?.id);
+      if (!Number.isFinite(gameId)) {
+        continue;
+      }
+
+      const gameVersions = versionsByGameId.get(gameId);
+      if (gameVersions) {
+        gameVersions.push(version);
+      } else {
+        versionsByGameId.set(gameId, [version]);
+      }
+    }
+
+    return versionsByGameId;
+  }
+
+  /** Soft-deletes active versions that still belong to already deleted games. */
+  private async cleanupDanglingVersionsForDeletedGames(
+    versionsByGameId: Map<number, GameVersion[]>,
+  ): Promise<void> {
+    const danglingVersionIds: number[] = [];
+
+    for (const versions of versionsByGameId.values()) {
+      for (const version of versions) {
+        if (!version.deleted_at && version.game?.deleted_at) {
+          danglingVersionIds.push(version.id);
+        }
+      }
+    }
 
     if (danglingVersionIds.length === 0) {
       return;

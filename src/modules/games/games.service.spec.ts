@@ -326,7 +326,7 @@ describe("GamesService", () => {
       const game = createMockGame();
       gamesRepository.findOne.mockResolvedValueOnce(null); // by file_path
       gamesRepository.find.mockResolvedValueOnce([]); // by title candidates
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.DOES_NOT_EXIST);
     });
 
@@ -365,7 +365,7 @@ describe("GamesService", () => {
         }),
       ]);
 
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
 
       expect(existence).not.toBe(GameExistence.DOES_NOT_EXIST);
     });
@@ -380,7 +380,7 @@ describe("GamesService", () => {
         createMockGame({ release_date: new Date("2013-01-01T00:00:00.000Z") }),
       ]); // same title, different year
 
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.DOES_NOT_EXIST);
     });
 
@@ -397,7 +397,7 @@ describe("GamesService", () => {
         }),
       ]);
 
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.EXISTS);
     });
 
@@ -410,7 +410,7 @@ describe("GamesService", () => {
         createMockGame({ release_date: undefined, deleted_at: undefined }),
       ]);
 
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.EXISTS);
     });
 
@@ -419,32 +419,39 @@ describe("GamesService", () => {
       gamesRepository.findOne.mockResolvedValueOnce(
         createMockGame({ deleted_at: undefined }),
       );
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.EXISTS);
+    });
+
+    const createMatchingVersion = (
+      overrides: Record<string, unknown> = {},
+    ) => ({
+      id: 5,
+      file_path: "/files/Test Game (2023).zip",
+      version: "v1.0.0",
+      early_access: false,
+      release_date: undefined,
+      size: 1000n,
+      type: GameType.WINDOWS_SETUP,
+      deleted_at: undefined,
+      ...overrides,
     });
 
     it("should match a game via the normalized version path", async () => {
       const game = createMockGame();
-      const foundGame = createMockGame({
-        deleted_at: undefined,
-        versions: [
-          {
-            id: 1,
-            file_path: "/files/Test Game (2023).zip",
-            version: "v1.0.0",
-            early_access: false,
-            release_date: undefined,
-            size: 1000n,
-          },
-        ] as any,
-      });
+      const foundGame = createMockGame({ deleted_at: undefined });
       gameVersionRepository.findOne.mockResolvedValue({
-        game: foundGame,
+        ...createMatchingVersion(),
+        game: foundGame.id,
       } as any);
+      gamesRepository.findOne.mockResolvedValueOnce(foundGame);
 
-      const [existence] = await service.checkIfExistsInDatabase(game);
-      expect(existence).toBe(GameExistence.EXISTS);
-      expect(gamesRepository.findOne).not.toHaveBeenCalled();
+      const result = await service.checkIfExistsInDatabase(game);
+
+      expect(result.existence).toBe(GameExistence.EXISTS);
+      expect(result.game).toBe(foundGame);
+      // The slow fallbacks match by path or title instead.
+      expect(gamesRepository.find).not.toHaveBeenCalled();
     });
 
     it("should return EXISTS_BUT_DELETED_IN_DATABASE for soft-deleted game", async () => {
@@ -452,10 +459,49 @@ describe("GamesService", () => {
       gamesRepository.findOne.mockResolvedValueOnce(
         createMockGame({ deleted_at: new Date() }),
       );
-      const [existence, foundGame] =
+      const { existence, game: foundGame } =
         await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.EXISTS_BUT_DELETED_IN_DATABASE);
       expect(foundGame).toBeDefined();
+    });
+
+    it("should return the matched version row for an unchanged file", async () => {
+      const game = createMockGame();
+      gameVersionRepository.findOne.mockResolvedValue({
+        ...createMatchingVersion(),
+        game: game.id,
+      } as any);
+      gamesRepository.findOne.mockResolvedValueOnce(
+        createMockGame({ deleted_at: undefined }),
+      );
+
+      const result = await service.checkIfExistsInDatabase(game);
+
+      expect(result.existence).toBe(GameExistence.EXISTS);
+      expect(result.version?.id).toBe(5);
+      expect(result.game).toBeDefined();
+    });
+
+    it("should not load the relation graph of the matched game", async () => {
+      const game = createMockGame();
+      gameVersionRepository.findOne.mockResolvedValue({
+        ...createMatchingVersion(),
+        game: game.id,
+      } as any);
+      gamesRepository.findOne.mockResolvedValueOnce(
+        createMockGame({ deleted_at: undefined }),
+      );
+
+      await service.checkIfExistsInDatabase(game);
+
+      // The version query only loads the game id, and the game itself is read
+      // without eager relations.
+      expect(gameVersionRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ loadRelationIds: { relations: ["game"] } }),
+      );
+      expect(gamesRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ loadEagerRelations: false }),
+      );
     });
 
     it("should return EXISTS_BUT_ALTERED when game has changes", async () => {
@@ -463,7 +509,7 @@ describe("GamesService", () => {
       gamesRepository.findOne.mockResolvedValueOnce(
         createMockGame({ title: "Old Title", deleted_at: undefined }),
       );
-      const [existence] = await service.checkIfExistsInDatabase(game);
+      const { existence } = await service.checkIfExistsInDatabase(game);
       expect(existence).toBe(GameExistence.EXISTS_BUT_ALTERED);
     });
 
@@ -531,6 +577,61 @@ describe("GamesService", () => {
       await service.findRandom({ loadDeletedEntities: true });
       const options = mockQb.setFindOptions.mock.calls[0][0];
       expect(options.withDeleted).toBe(true);
+    });
+  });
+
+  describe("find", () => {
+    it("should skip eager relations when asked to", async () => {
+      gamesRepository.find.mockResolvedValueOnce([]);
+
+      await service.find({ loadEagerRelations: false });
+
+      expect(gamesRepository.find).toHaveBeenCalledWith(
+        expect.objectContaining({ loadEagerRelations: false }),
+      );
+    });
+  });
+
+  describe("findProviderMetadataFreshness", () => {
+    const createFreshnessQueryBuilder = (rows: unknown[]) => {
+      const queryBuilder = {
+        leftJoin: vi.fn().mockReturnThis(),
+        select: vi.fn().mockReturnThis(),
+        addSelect: vi.fn().mockReturnThis(),
+        where: vi.fn().mockReturnThis(),
+        groupBy: vi.fn().mockReturnThis(),
+        addGroupBy: vi.fn().mockReturnThis(),
+        getRawMany: vi.fn().mockResolvedValue(rows),
+      };
+      gamesRepository.createQueryBuilder.mockReturnValue(queryBuilder as any);
+      return queryBuilder;
+    };
+
+    it("should group the newest metadata update per game and provider", async () => {
+      const older = new Date("2024-01-01T00:00:00.000Z");
+      const newer = new Date("2025-01-01T00:00:00.000Z");
+      createFreshnessQueryBuilder([
+        { game_id: 1, provider_slug: "igdb", updated_at: older },
+        { game_id: 1, provider_slug: "igdb", updated_at: newer },
+        { game_id: 2, provider_slug: null, updated_at: null },
+      ]);
+
+      const freshness = await service.findProviderMetadataFreshness();
+
+      expect(freshness.get(1)?.get("igdb")).toEqual(newer);
+      // A game without any provider metadata still needs an entry.
+      expect(freshness.has(2)).toBe(true);
+      expect(freshness.get(2)?.size).toBe(0);
+    });
+
+    it("should ignore rows without a usable timestamp", async () => {
+      createFreshnessQueryBuilder([
+        { game_id: 3, provider_slug: "igdb", updated_at: "not-a-date" },
+      ]);
+
+      const freshness = await service.findProviderMetadataFreshness();
+
+      expect(freshness.get(3)?.has("igdb")).toBe(false);
     });
   });
 });

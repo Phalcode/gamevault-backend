@@ -188,6 +188,13 @@ export interface FindOptions {
   loadRelations?: boolean | string[];
 
   /**
+   * Whether relations marked as `eager` on the entity should be loaded. Pass
+   * `false` for bulk work that only needs scalar fields, so the database is not
+   * asked for the whole relation graph of every row.
+   */
+  loadEagerRelations?: boolean;
+
+  /**
    * Filter for age restriction purposes.
    */
   filterByAge?: number;
