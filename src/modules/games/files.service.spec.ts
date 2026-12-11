@@ -153,6 +153,112 @@ describe("FilesService", () => {
     vi.spyOn(service as any, "index").mockResolvedValue(undefined);
   });
 
+  describe("temporary archive cleanup", () => {
+    const archiveLifetime = 24 * 60 * 60 * 1000;
+    let registry: SchedulerRegistry;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      fsExtra.pathExists.mockClear();
+      fsExtra.rm.mockClear();
+      registry = new SchedulerRegistry();
+      service = new FilesService(
+        gamesService,
+        metadataService,
+        registry,
+        gameVersionRepository as any,
+      );
+    });
+
+    afterEach(() => {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    });
+
+    const schedule = (gameId: number) =>
+      (service as any).scheduleTmpFileDeletion(gameId, `/tmp/${gameId}.tar`);
+
+    it.each([true, false])(
+      "releases expired timers when the archive exists: %s",
+      async (exists) => {
+        fsExtra.pathExists.mockResolvedValue(exists);
+        for (let gameId = 1; gameId <= 32; gameId++) schedule(gameId);
+
+        await vi.advanceTimersByTimeAsync(archiveLifetime);
+
+        expect(registry.getTimeouts()).toEqual([]);
+        expect(fsExtra.rm).toHaveBeenCalledTimes(exists ? 32 : 0);
+      },
+    );
+
+    it("releases the timer when deleting the archive fails", async () => {
+      const error = new Error("archive deletion refused");
+      fsExtra.pathExists.mockResolvedValue(true);
+      fsExtra.rm.mockRejectedValueOnce(error);
+      const logError = vi.spyOn((service as any).logger, "error");
+      schedule(1);
+
+      await vi.advanceTimersByTimeAsync(archiveLifetime);
+
+      expect(registry.getTimeouts()).toEqual([]);
+      expect(logError).toHaveBeenCalledWith(
+        expect.objectContaining({ error, filePath: "/tmp/1.tar" }),
+      );
+    });
+
+    it("resets the archive lifetime on another download", async () => {
+      fsExtra.pathExists.mockResolvedValue(true);
+      schedule(1);
+      await vi.advanceTimersByTimeAsync(archiveLifetime / 2);
+      schedule(1);
+
+      await vi.advanceTimersByTimeAsync(archiveLifetime / 2);
+
+      expect(fsExtra.rm).not.toHaveBeenCalled();
+      expect(registry.getTimeouts()).toEqual(["delete-tmp-1"]);
+
+      await vi.advanceTimersByTimeAsync(archiveLifetime / 2);
+
+      expect(fsExtra.rm).toHaveBeenCalledWith("/tmp/1.tar");
+      expect(registry.getTimeouts()).toEqual([]);
+    });
+
+    it("does not delete an archive renewed while checking its existence", async () => {
+      let finishLookup!: (exists: boolean) => void;
+      fsExtra.pathExists.mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => (finishLookup = resolve)),
+      );
+      schedule(1);
+      vi.advanceTimersByTime(archiveLifetime);
+      schedule(1);
+      const renewedTimeout = registry.getTimeout("delete-tmp-1");
+
+      finishLookup(true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fsExtra.rm).not.toHaveBeenCalled();
+      expect(registry.getTimeout("delete-tmp-1")).toBe(renewedTimeout);
+    });
+
+    it("keeps a renewed timer when an earlier deletion finishes", async () => {
+      let finishDeletion!: () => void;
+      fsExtra.pathExists.mockResolvedValue(true);
+      fsExtra.rm.mockImplementationOnce(
+        () => new Promise<void>((resolve) => (finishDeletion = resolve)),
+      );
+      schedule(1);
+      vi.advanceTimersByTime(archiveLifetime);
+      await Promise.resolve();
+      schedule(1);
+      const renewedTimeout = registry.getTimeout("delete-tmp-1");
+
+      finishDeletion();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(registry.getTimeout("delete-tmp-1")).toBe(renewedTimeout);
+    });
+  });
+
   describe("upload", () => {
     const tempPath = "/tmp/test-files/.gamevault-upload-temp";
 

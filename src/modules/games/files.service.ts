@@ -1758,15 +1758,20 @@ export class FilesService implements OnApplicationBootstrap {
   private scheduleTmpFileDeletion(gameId: number, filePath: string) {
     const timeoutName = `delete-tmp-${gameId}`;
 
-    // If a deletion is already scheduled, remove it to reset the timer
-    if (this.schedulerRegistry.getTimeouts().includes(timeoutName)) {
+    if (this.schedulerRegistry.doesExist("timeout", timeoutName)) {
       this.schedulerRegistry.deleteTimeout(timeoutName);
     }
+
+    const isCurrentTimeout = (): boolean =>
+      this.schedulerRegistry.doesExist("timeout", timeoutName) &&
+      this.schedulerRegistry.getTimeout(timeoutName) === timeout;
 
     const timeout = setTimeout(
       async () => {
         try {
-          if (await pathExists(filePath)) {
+          const fileExists = await pathExists(filePath);
+          if (!isCurrentTimeout()) return;
+          if (fileExists) {
             await rm(filePath);
             this.logger.log(
               `Deleted temporary archive after timeout: ${filePath}`,
@@ -1778,6 +1783,10 @@ export class FilesService implements OnApplicationBootstrap {
             filePath,
             error,
           });
+        } finally {
+          if (isCurrentTimeout()) {
+            this.schedulerRegistry.deleteTimeout(timeoutName);
+          }
         }
       },
       24 * 60 * 60 * 1000,
