@@ -280,6 +280,7 @@ export class UsersService implements OnApplicationBootstrap {
       .findOneOrFail({
         where,
         select: toFindOptionsSelect<GamevaultUser>([
+          "id",
           "username",
           "email",
           "password",
@@ -332,12 +333,19 @@ export class UsersService implements OnApplicationBootstrap {
     user: GamevaultUser,
     plaintextPassword: string,
   ): Promise<void> {
-    if (!user.password) return;
+    const originalPasswordHash = user.password;
+    if (user.id == null || !originalPasswordHash) return;
     try {
-      if (getRounds(user.password) >= PASSWORD_HASH_COST) return;
-      await this.userRepository.update(user.id, {
-        password: await hash(plaintextPassword, PASSWORD_HASH_COST),
-      });
+      if (getRounds(originalPasswordHash) >= PASSWORD_HASH_COST) return;
+      const upgradedPasswordHash = await hash(
+        plaintextPassword,
+        PASSWORD_HASH_COST,
+      );
+      const result = await this.userRepository.update(
+        { id: user.id, password: originalPasswordHash },
+        { password: upgradedPasswordHash },
+      );
+      if (result.affected !== 1) return;
       this.logger.debug({
         message: "Upgraded password hash to current cost factor.",
         user_id: user.id,
