@@ -550,16 +550,25 @@ export class UsersService implements OnApplicationBootstrap {
   public async findUserAgeByUsername(
     username: string,
   ): Promise<number | undefined> {
-    if (
-      !this.config.PARENTAL.AGE_RESTRICTION_ENABLED ||
-      (await this.checkIfUsernameIsAtLeastRole(username, Role.ADMIN))
-    ) {
+    if (!this.config.PARENTAL.AGE_RESTRICTION_ENABLED) {
       return undefined;
     }
     const user = await this.findOneByUsernameOrFail(username, {
       loadDeletedEntities: false,
       loadRelations: false,
     });
+    return this.getAgeFilterForUser(user);
+  }
+
+  public getAgeFilterForUser(
+    user: Pick<GamevaultUser, "role" | "birth_date">,
+  ): number | undefined {
+    if (
+      !this.config.PARENTAL.AGE_RESTRICTION_ENABLED ||
+      user.role >= Role.ADMIN
+    ) {
+      return undefined;
+    }
     return user.birth_date ? this.calculateAge(user.birth_date) : 0;
   }
 

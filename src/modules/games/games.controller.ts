@@ -436,16 +436,7 @@ export class GamesController {
     @Headers("X-Download-Speed-Limit") speedlimit?: string,
     @Headers("Range") range?: string,
   ): Promise<StreamableFile> {
-    response.setHeader(
-      "X-Otp",
-      this.otpService.create(
-        request.user.username,
-        Number(params.game_id),
-        undefined,
-        Number(speedlimit),
-      ),
-    );
-    return this.filesService.download(
+    const file = await this.filesService.download(
       response,
       Number(params.game_id),
       undefined,
@@ -453,6 +444,16 @@ export class GamesController {
       range,
       await this.usersService.findUserAgeByUsername(request.user.username),
     );
+    response.setHeader(
+      "X-Otp",
+      this.otpService.create(
+        request.user,
+        Number(params.game_id),
+        undefined,
+        Number(speedlimit),
+      ),
+    );
+    return file;
   }
 
   @Put(":game_id")

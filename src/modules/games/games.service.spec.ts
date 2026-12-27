@@ -173,22 +173,25 @@ describe("GamesService", () => {
       );
     });
 
-    it("should filter by age rating when filterByAge is set", async () => {
-      const mockGame = createMockGame();
-      gamesRepository.findOneOrFail.mockResolvedValue(mockGame);
-      await service.findOneByGameIdOrFail(1, {
-        loadDeletedEntities: false,
-        filterByAge: 18,
-      });
-      expect(gamesRepository.findOneOrFail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            id: 1,
-            metadata: expect.anything(),
+    it.each([0, 18])(
+      "should filter by age rating when filterByAge is set (%i)",
+      async (age) => {
+        const mockGame = createMockGame();
+        gamesRepository.findOneOrFail.mockResolvedValue(mockGame);
+        await service.findOneByGameIdOrFail(1, {
+          loadDeletedEntities: false,
+          filterByAge: age,
+        });
+        expect(gamesRepository.findOneOrFail).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              id: 1,
+              metadata: expect.anything(),
+            }),
           }),
-        }),
-      );
-    });
+        );
+      },
+    );
   });
 
   describe("find", () => {
@@ -212,16 +215,19 @@ describe("GamesService", () => {
       );
     });
 
-    it("should add the metadata relation and age filter when filterByAge is set", async () => {
-      gamesRepository.find.mockResolvedValue([]);
-      await service.find({ loadDeletedEntities: false, filterByAge: 18 });
-      expect(gamesRepository.find).toHaveBeenCalledWith(
-        expect.objectContaining({
-          relations: expect.anything(),
-          where: expect.objectContaining({ metadata: expect.anything() }),
-        }),
-      );
-    });
+    it.each([0, 18])(
+      "should add the metadata relation and age filter when filterByAge is set (%i)",
+      async (age) => {
+        gamesRepository.find.mockResolvedValue([]);
+        await service.find({ loadDeletedEntities: false, filterByAge: age });
+        expect(gamesRepository.find).toHaveBeenCalledWith(
+          expect.objectContaining({
+            relations: expect.anything(),
+            where: expect.objectContaining({ metadata: expect.anything() }),
+          }),
+        );
+      },
+    );
   });
 
   describe("save", () => {
@@ -544,24 +550,27 @@ describe("GamesService", () => {
       expect(result.id).toBe(1);
     });
 
-    it("should apply the age filter when filterByAge is set", async () => {
-      const mockGame = createMockGame();
-      const mockQb = {
-        setFindOptions: vi.fn().mockReturnThis(),
-        orderBy: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        getOneOrFail: vi.fn().mockResolvedValue({ id: 1 }),
-      };
-      gamesRepository.createQueryBuilder.mockReturnValue(mockQb as any);
-      gamesRepository.findOneOrFail.mockResolvedValue(mockGame);
+    it.each([0, 18])(
+      "should apply the age filter when filterByAge is set (%i)",
+      async (age) => {
+        const mockGame = createMockGame();
+        const mockQb = {
+          setFindOptions: vi.fn().mockReturnThis(),
+          orderBy: vi.fn().mockReturnThis(),
+          limit: vi.fn().mockReturnThis(),
+          getOneOrFail: vi.fn().mockResolvedValue({ id: 1 }),
+        };
+        gamesRepository.createQueryBuilder.mockReturnValue(mockQb as any);
+        gamesRepository.findOneOrFail.mockResolvedValue(mockGame);
 
-      await service.findRandom({
-        loadDeletedEntities: false,
-        filterByAge: 18,
-      });
-      const options = mockQb.setFindOptions.mock.calls[0][0];
-      expect(options.where).toMatchObject({ metadata: expect.anything() });
-    });
+        await service.findRandom({
+          loadDeletedEntities: false,
+          filterByAge: age,
+        });
+        const options = mockQb.setFindOptions.mock.calls[0][0];
+        expect(options.where).toMatchObject({ metadata: expect.anything() });
+      },
+    );
 
     it("should include deleted entities when loadDeletedEntities is true", async () => {
       const mockGame = createMockGame();
