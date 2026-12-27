@@ -55,6 +55,26 @@ describe("GameVersionsController", () => {
   });
 
   describe("downloadGameVersion", () => {
+    it("does not issue credentials when the download is rejected", async () => {
+      const response = { setHeader: vi.fn() } as any;
+      usersService.findUserAgeByUsername.mockResolvedValue(12);
+      filesService.download.mockRejectedValue(new Error("Not found"));
+
+      await expect(
+        controller.downloadGameVersion(
+          { user: createMockUser() },
+          42,
+          7,
+          response,
+        ),
+      ).rejects.toThrow("Not found");
+      expect(otpService.create).not.toHaveBeenCalled();
+      expect(response.setHeader).not.toHaveBeenCalledWith(
+        "X-Otp",
+        expect.anything(),
+      );
+    });
+
     it("should download a specific version and set OTP header", async () => {
       const mockUser = createMockUser();
       const mockResponse = { setHeader: vi.fn() } as any;
@@ -69,7 +89,7 @@ describe("GameVersionsController", () => {
         "bytes=0-999",
       );
 
-      expect(otpService.create).toHaveBeenCalledWith("testuser", 42, 7, 1024);
+      expect(otpService.create).toHaveBeenCalledWith(mockUser, 42, 7, 1024);
       expect(mockResponse.setHeader).toHaveBeenCalledWith("X-Otp", "mock-otp");
       expect(filesService.download).toHaveBeenCalledWith(
         mockResponse,

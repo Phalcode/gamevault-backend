@@ -78,7 +78,7 @@ export class GamesService {
         findParameters.withDeleted = true;
       }
 
-      if (options.filterByAge) {
+      if (options.filterByAge !== undefined) {
         findParameters.where = {
           id,
           metadata: {
@@ -125,7 +125,7 @@ export class GamesService {
       findParameters.withDeleted = true;
     }
 
-    if (options.filterByAge) {
+    if (options.filterByAge !== undefined) {
       if (!options.loadRelations) {
         findParameters.relations = toFindOptionsRelations<GamevaultGame>([
           "metadata",
@@ -217,7 +217,7 @@ export class GamesService {
       findParameters.withDeleted = true;
     }
 
-    if (options.filterByAge) {
+    if (options.filterByAge !== undefined) {
       findParameters.relations = toFindOptionsRelations<GamevaultGame>([
         "metadata",
       ]);
